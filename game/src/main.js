@@ -809,9 +809,24 @@ function drawCardFace(card, x, y, w, h, opts = {}) {
   // suit icon + suit name top-right
   suitIcon(suit, x + w - cr - 8, y + cr + 7, cr * 0.92);
   txt(suit.name.toUpperCase(), x + w - cr - 8, y + cr * 2 + 15, 9, suit.color, 'center', 800);
-  // name (wrapped, centered between cost and suit)
-  const nameSize = w > 150 ? 14.5 : 13;
-  wrap(card.name, x + w / 2, y + 24, w - cr * 2 - 56, nameSize, '#fff6dd', nameSize + 3, 'center', 800);
+  // name (wrapped, centered between cost and suit; capped at two lines so
+  // three-word names like "Eclipse Pyre Herald" shrink instead of wrapping
+  // onto the epithet/tier line below)
+  const nameMaxW = w - cr * 2 - 56;
+  let nameSize = w > 150 ? 14.5 : 13, nameLines = [card.name];
+  for (; nameSize >= 9.5; nameSize -= 0.5) {
+    ctx.font = `800 ${nameSize}px Georgia, 'Times New Roman', serif`;
+    nameLines = []; let line = '';
+    for (const word of card.name.split(' ')) {
+      const test = line ? line + ' ' + word : word;
+      if (ctx.measureText(test).width > nameMaxW && line) { nameLines.push(line); line = word; }
+      else line = test;
+    }
+    if (line) nameLines.push(line);
+    if (nameLines.length <= 2) break;
+  }
+  nameLines.slice(0, 2).forEach((line, i) =>
+    txt(line, x + w / 2, y + 24 + i * (nameSize + 3), nameSize, '#fff6dd', 'center', 800));
   txt(`${card.epithet} · Tier ${card.tier}`, x + w / 2, y + 56, 10.5, '#b9c2e0', 'center', 600);
   // art window: lantern spirit of the suit
   const ay = y + 64, ah = h * 0.30;
@@ -1105,7 +1120,17 @@ function drawCampaign() {
     return [x, 178 + row * 162];
   });
   ctx.strokeStyle = '#4a5578'; ctx.lineWidth = 3; ctx.setLineDash([8, 8]);
-  ctx.beginPath(); pos.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+  // Draw segment by segment, leaving a gap in vertical drops where the
+  // upper node's name/life labels sit, so no dash strikes through them.
+  for (let i = 1; i < pos.length; i++) {
+    const [x1, y1] = pos[i - 1], [x2, y2] = pos[i];
+    ctx.beginPath();
+    if (x1 === x2) {
+      ctx.moveTo(x1, y1); ctx.lineTo(x1, y1 + 50);
+      ctx.moveTo(x1, y1 + 92); ctx.lineTo(x2, y2);
+    } else { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); }
+    ctx.stroke();
+  }
   ctx.setLineDash([]);
   CAMPAIGN_NODES.forEach((dIdx, i) => {
     const [x, y] = pos[i], d = DUELISTS[dIdx];
@@ -1132,13 +1157,13 @@ function drawCampaign() {
   txt('COLLECTION — 360 CARDS', 772, 122, 19, '#ffd76b', 'left', 800);
   txt('6 suits × 10 roles × 6 tiers (Spark → Eternal)', 772, 146, 13, '#b9c2e0', 'left', 600);
   SUITS.forEach((s, i) => {
-    const y = 174 + i * 28;
+    const y = 168 + i * 25;
     suitIcon(s, 786, y, 11);
     txt(s.name, 806, y, 14, s.color, 'left', 800);
     txt('60 cards', 880, y, 13, '#f2ead8', 'left', 600);
     txt(s.flavor, 958, y, 12, '#8d97bb', 'left', 500);
   });
-  txt('Roles: Striker·Guardian·Hexer·Mender·Swiftwing·Warden·Duelist·Sage·Pyre·Colossus', 772, 334, 11, '#6b7595', 'left', 500);
+  txt('Roles: Striker·Guardian·Hexer·Mender·Swiftwing·Warden·Duelist·Sage·Pyre·Colossus', 772, 322, 12.5, '#9aa5c4', 'left', 600);
   panel(748, 360, 500, 196);
   txt('ALL 24 DUELISTS', 772, 384, 19, '#ffd76b', 'left', 800);
   DUELISTS.forEach((d, i) => {
