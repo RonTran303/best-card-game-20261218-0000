@@ -1,6 +1,6 @@
 // LANTERNFALL DUELS — entrypoint for this best-card-game submission.
 // The playable game lives beside this file in game/: a self-contained card
-// battler built around a pool of 360 original cards, contested over three
+// battler built around a pool of 720 original cards, contested over three
 // lantern lanes where each lane is won, lost, or left dark on its own terms.
 // Deckbuilding, rival duellists, and the climb through the festival ladder
 // all run client-side from game/index.html with no network dependency.
