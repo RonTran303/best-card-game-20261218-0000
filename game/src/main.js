@@ -6,12 +6,13 @@
 // the light, guard the dark.
 //
 // Content, all generated in code (no assets, no network):
-//   360-card catalogue = 6 suits x 10 roles x 6 tiers
-//   24 duelists (12 campaign nodes incl. 3 bosses, plus 12 variants)
-//   48 relics, 12 puzzle duels, 5 modes (Campaign, Draft Gauntlet,
-//   Endless Night, Puzzle Duels, Daily seed)
-// Controls: 1-7 select a card, Q/W/E play it into a lane, Space end turn,
-// mouse clicks everywhere, C campaign/collection, H help, M mute, R restart.
+//   1,080-card catalogue = 6 suits x 30 roles x 6 tiers (+ upgraded "+" forms)
+//   24 duelists, 3-act campaign (24 nodes: duels/elites/bosses interleaved
+//   with Event/Rest/Shop), 60 story events, Ascension 0-10, 48 relics,
+//   36 oaths, 12 puzzle duels, 5 modes. FORECAST shows the exact damage /
+//   block / light result of the selected card in every lane before you play.
+// Controls: 1-7 select a card, Q/W/E play it into a lane, arrows choose the
+// forecast lane, Space end turn, C campaign, K codex, V deck viewer, H help.
 // Sound is synthesized with WebAudio. Portraits are abstract lantern spirits.
 
 const W = 1280, H = 800;
@@ -158,6 +159,61 @@ for (let si = 0; si < SUITS.length; si++) {
     }
   }
 }
+// Third wave of roles (v3): forecast/chain/curse/blessing/sacrifice economy.
+const ROLES3 = [
+  { id: 'seer', noun: 'Seer', kind: 'seer', cost: t => 1,
+    value: t => 2 + t, text: (v, s, t) => `SEER: draw ${1 + Math.floor(t / 2)}, FORESIGHT +${2 + t}, block = twice lane light.` },
+  { id: 'chainblade', noun: 'Chainblade', kind: 'chain', cost: t => 1,
+    value: t => 4 + t * 2, text: (v) => `Deal ${v} + lane light. CHAIN +3 per same-suit card before it.` },
+  { id: 'cursebrand', noun: 'Cursebrand', kind: 'curse', cost: t => 1,
+    value: t => 5 + t * 3, text: (v, s, t) => `CURSE: deal ${v} + lane light, lose ${2 + Math.floor(t / 2)} life. Exhaust.` },
+  { id: 'blessing', noun: 'Blessing', kind: 'blessing', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 4 + t * 2, text: (v) => `BLESSING: heal ${v}, gain ${Math.ceil(v / 2)} block and 1 ward.` },
+  { id: 'sacrifice', noun: 'Sacrifice', kind: 'sacrifice', cost: t => 0,
+    value: t => 7 + t * 3, text: (v, s, t) => `SACRIFICE: lose ${3 + Math.floor(t / 2)} life, deal ${v} + lane light, gain 1 ember. Exhaust.` },
+  { id: 'alchemist', noun: 'Alchemist', kind: 'alchemist', cost: t => 1,
+    value: t => 3 + t * 2, text: (v) => `Deal ${v} + half your block (spend that block), + lane light.` },
+  { id: 'timekeeper', noun: 'Timekeeper', kind: 'timekeeper', cost: t => 1,
+    value: t => 2 + t * 2, text: (v) => `Gain ${v} block, draw 1, +1 ember next turn.` },
+  { id: 'pilgrim', noun: 'Pilgrim', kind: 'pilgrim', cost: t => 1,
+    value: t => 3 + t * 2, text: (v) => `Deal ${v} + lane light. Every lane's light becomes this lane's light.` },
+  { id: 'stormcaller', noun: 'Stormcaller', kind: 'storm', cost: t => 2,
+    value: t => 4 + t * 2, text: (v) => `Deal ${v} to EVERY spirit. CHAIN +3/same-suit card.` },
+  { id: 'gravekeeper', noun: 'Gravekeeper', kind: 'grave', cost: t => 1,
+    value: t => 3 + t * 2, text: (v) => `Deal ${v} + lane light. Heal 2 per exhausted card (max 8).` },
+];
+for (let si = 0; si < SUITS.length; si++) {
+  for (let ro = 0; ro < ROLES3.length; ro++) {
+    for (let tier = 1; tier <= 6; tier++) {
+      const suit = SUITS[si], role = ROLES3[ro];
+      const value = role.value(tier);
+      CATALOGUE.push({
+        id: 720 + si * 60 + ro * 6 + (tier - 1), suit, role, tier,
+        name: `${suit.adj[tier - 1]} ${role.noun}`,
+        epithet: TIER_NAMES[tier - 1],
+        cost: role.cost(tier), value,
+        kind: role.kind,
+        exhaust: role.kind === 'curse' || role.kind === 'sacrifice',
+        text: role.text(value, suit, tier),
+      });
+    }
+  }
+}
+// Upgraded ("+") forms: a deck entry id + 10000 is the upgraded version of
+// that catalogue card — same cost, value +50% (+2), regenerated rules text.
+const UPG = 10000;
+const upgradedCache = new Map();
+const isUpgraded = id => id >= UPG;
+const baseId = id => (id >= UPG ? id - UPG : id);
+function upgradedCard(id) {
+  if (!upgradedCache.has(id)) {
+    const b = CATALOGUE[id - UPG];
+    const value = b.value + Math.ceil(b.value * 0.5) + 2;
+    upgradedCache.set(id, { ...b, id, upgraded: true, name: b.name + '+', value,
+      text: b.role.text(value, b.suit, b.tier) }); // UPGRADED + label + name+ mark it
+  }
+  return upgradedCache.get(id);
+}
 const echoCardId = (suitId, atk) => {
   const si = Math.max(0, SUITS.findIndex(s => s.id === suitId));
   const tier = clamp(Math.ceil(atk / 3), 1, 6);
@@ -182,7 +238,7 @@ for (let k = 0; k < OATH_KINDS.length; k++) {
       target: target(n), text: tpl.replace('{n}', target(n)) });
   }
 }
-const cardById = id => CATALOGUE[id];
+const cardById = id => (id >= UPG ? upgradedCard(id) : CATALOGUE[id]);
 function randomCardId(minTier, maxTier) {
   const pool = CATALOGUE.filter(c => c.tier >= minTier && c.tier <= maxTier);
   return pool[Math.floor(rng() * pool.length)].id;
@@ -223,7 +279,79 @@ const DUELISTS = DUELIST_NAMES.map(([name, suitId, ability], i) => ({
   atk: 4 + Math.floor(i / 2),
   handSize: 4 + (i % 3),
 }));
-const CAMPAIGN_NODES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]; // 12 nodes, bosses at 7/9/12
+// 3-act campaign: 24 nodes. Each act interleaves duels/elite/boss with
+// Event, Rest and Shop nodes. Duelist indices reference DUELISTS.
+const ACT_NAMES = ['ACT I — FIRST LIGHTING', 'ACT II — THE DROWNED ROAD', 'ACT III — ECLIPSE COURT'];
+const MAP_NODES = [
+  // Act I
+  { type: 'duel', foe: 0 }, { type: 'event' }, { type: 'duel', foe: 1 },
+  { type: 'elite', foe: 12 }, { type: 'rest' }, { type: 'duel', foe: 2 },
+  { type: 'shop' }, { type: 'boss', foe: 6 },
+  // Act II
+  { type: 'duel', foe: 3 }, { type: 'event' }, { type: 'duel', foe: 4 },
+  { type: 'elite', foe: 13 }, { type: 'rest' }, { type: 'duel', foe: 5 },
+  { type: 'shop' }, { type: 'boss', foe: 8 },
+  // Act III
+  { type: 'duel', foe: 7 }, { type: 'event' }, { type: 'duel', foe: 9 },
+  { type: 'elite', foe: 14 }, { type: 'rest' }, { type: 'duel', foe: 10 },
+  { type: 'shop' }, { type: 'boss', foe: 11 },
+];
+const CAMPAIGN_NODES = MAP_NODES; // 24 nodes across 3 acts
+const nodeAct = i => Math.floor(i / 8) + 1;
+const ACT_SCALE = [1, 1.1, 1.22];
+const ASCENSIONS = [
+  'Ascension 0 — the road as written.',
+  'Ascension 1 — foes +6% life.', 'Ascension 2 — foes +12% life.',
+  'Ascension 3 — foes +18% life, +1 ATK.', 'Ascension 4 — foes +24% life, +1 ATK.',
+  'Ascension 5 — foes +30% life, +1 ATK, foe hand +1.',
+  'Ascension 6 — foes +36% life, +2 ATK, foe hand +1.',
+  'Ascension 7 — foes +42% life, +2 ATK, foe hand +1.',
+  'Ascension 8 — foes +48% life, +2 ATK, Heart lane starts dimmer.',
+  'Ascension 9 — foes +54% life, +3 ATK, Heart lane starts dimmer.',
+  'Ascension 10 — foes +60% life, +3 ATK, foe hand +1, dim start. The full dark.',
+];
+
+// ---------- 60 story events: real choices, real effects ----------
+const EVENT_PLACES = ['The Sunken Shrine', 'A Moth Market', 'The Wickwrights Hollow', 'Bellfounders Yard',
+  'The Paper Bridge', 'A Drowned Observatory', 'The Thorn Tollhouse', 'Lanternfall Steps',
+  'The Ash Library', 'A Festival of Masks', 'The Salt Chapel', 'The Last Ferry'];
+const EVENT_FIGURES = ['a one-eyed lamplighter', 'twin bell-ringers', 'a moth in a waistcoat',
+  'the Widow of Wicks herself', 'a drowned cartographer', 'three arguing statues',
+  'a child selling bottled dawn', 'an old duelist with no shadow', 'a fox wearing spectacles',
+  'the keeper of lost lanterns'];
+const EVENT_THEMES = ['The Offering Bowl', 'A Bargain in the Dark', 'The Unlit Door', 'What the River Kept',
+  'A Debt of Light'];
+const EVENTS = [];
+for (let i = 0; i < 60; i++) {
+  const place = EVENT_PLACES[i % 12], figure = EVENT_FIGURES[(i * 3 + 1) % 10];
+  const theme = EVENT_THEMES[Math.floor(i / 12)];
+  const tier = 1 + Math.floor(i / 20); // events deepen by act
+  const patterns = [
+    [{ label: `Rest by the shrine light — heal ${14 + tier * 4} life`, fx: 'heal', amt: 14 + tier * 4 },
+     { label: 'Offer 8 life to the bowl — gain a random relic', fx: 'relicForHp', amt: 8 },
+     { label: 'Search the offering boxes — gain 35 gold', fx: 'gold', amt: 35 }],
+    [{ label: `Draft a tier ${tier + 1} card from their satchel`, fx: 'card', amt: tier + 1 },
+     { label: 'Let them reforge a card — upgrade a random deck card (+)', fx: 'upgrade', amt: 0 },
+     { label: 'Take the cursed lantern — gain a relic, add a Curse card', fx: 'relicCurse', amt: 0 }],
+    [{ label: 'Ask for cleansing — remove a Curse card (or heal 10)', fx: 'removeCurse', amt: 10 },
+     { label: 'Train through the night — +6 max life, lose 10 gold', fx: 'maxHp', amt: 6 },
+     { label: 'Sell a story of your duels — gain 45 gold', fx: 'gold', amt: 45 }],
+    [{ label: 'Bleed on the contract — lose 6 life, gain an upgraded (+) card', fx: 'upgradedCard', amt: 6 },
+     { label: `Share their meal — heal ${10 + tier * 3} life`, fx: 'heal', amt: 10 + tier * 3 },
+     { label: 'Accept their blessing — add a Blessing card to your deck', fx: 'blessingCard', amt: tier + 1 }],
+    [{ label: 'Pay 30 gold for the locked relic case', fx: 'relicForGold', amt: 30 },
+     { label: 'Endure the rite — lose 5 life, upgrade a random card (+)', fx: 'upgradeForHp', amt: 5 },
+     { label: 'Walk away whistling — gain 20 gold from a grateful moth', fx: 'gold', amt: 20 }],
+    [{ label: 'Take the heavy purse — gain 60 gold, add a Curse card', fx: 'goldCurse', amt: 60 },
+     { label: 'Burn a weak card in their brazier — thin your deck by 1', fx: 'thinDeck', amt: 0 },
+     { label: `Meditate on the forecast — heal ${8 + tier * 3}, gain a Seer card`, fx: 'seerHeal', amt: 8 + tier * 3 }],
+  ];
+  EVENTS.push({
+    id: i, title: `${place}: ${theme}`,
+    text: `At ${place.toLowerCase()} you meet ${figure}. The lanterns here burn ${['low and blue', 'too bright to look at', 'backwards, somehow', 'with a sound like rain', 'in perfect silence'][i % 5]}. They offer you a choice, and the dark leans in to listen.`,
+    choices: patterns[i % 6],
+  });
+}
 
 // ---------- 48 relics ----------
 const RELIC_DEFS = [
@@ -329,6 +457,10 @@ const G = {
   lastMatchUsed: false, mirrorUsed: false, msg: '', msgT: 0,
   oath: null, oathProgress: 0, oathDone: false, snuffed: 0, echoesClaimed: 0,
   blazingPlays: 0, darkStrikes: 0, cardsThisDuel: 0, oathsKept: 0,
+  ascension: 0, gold: 60, forecastLane: 1, chainSuit: null, chainCount: 0,
+  foresight: 0, nextEnergy: 0, event: null, shopItems: [], lastEventResult: '',
+  prevScreen: 'title', act: 1, nodeType: 'duel', elite: false,
+  foeAtkBonus: 0, foeLabel: '', currentDuelOpts: null, upgradesDone: 0, eventsDone: 0,
   stats: { played: 0, damage: 0, blocked: 0, duelsWon: 0 },
 };
 const LANES = ['West Lantern', 'Heart Lantern', 'East Lantern'];
@@ -350,13 +482,16 @@ function starterDeck() {
     [4, 5, 1], [5, 7, 1], [0, 8, 1], [4, 9, 1], [1, 0, 2], [2, 1, 1],
   ];
   for (const [si, ro, tier] of recipe) d.push(si * 60 + ro * 6 + (tier - 1));
-  return d;
+  d.push(720 + 0 * 60 + 0 * 6 + 0); // Ember Seer tier 1 (FORESIGHT)
+  d.push(720 + 3 * 60 + 1 * 6 + 0); // Gale Chainblade tier 1 (CHAIN)
+  return d; // 22 cards
 }
 function newRun(mode, seed) {
   G.mode = mode; G.seed = seed; rng = mulberry(seed);
   G.node = 0; G.campaignDone = 0; G.streak = 0; G.puzzlesDone = 0;
   G.playerMaxHp = 72; G.playerHp = 72;
   G.deck = starterDeck(); G.relics = [];
+  G.gold = 60; G.upgradesDone = 0; G.eventsDone = 0; G.act = 1; G.nodeType = 'duel';
   G.stats = { played: 0, damage: 0, blocked: 0, duelsWon: 0 };
 }
 function makeIntent(duelist, lane) {
@@ -364,18 +499,119 @@ function makeIntent(duelist, lane) {
   const hp = 6 + duelist.atk + ri(0, 6) + (duelist.boss ? 8 : 0);
   return {
     name: pick(spiritNames), suit: duelist.suit, lane,
-    hp, maxHp: hp, atk: Math.max(2, duelist.atk + ri(-1, 2)),
+    hp, maxHp: hp, atk: Math.max(2, duelist.atk + (G.foeAtkBonus || 0) + ri(-1, 2)),
   };
+}
+// ---------- deck services: upgrade / curse / relic / gold ----------
+function healPlayer(n) { const a = Math.min(n, G.playerMaxHp - G.playerHp); G.playerHp += a; return a; }
+function upgradeRandomCard() {
+  const idxs = G.deck.map((id, i) => i).filter(i => !isUpgraded(G.deck[i]));
+  if (!idxs.length) return null;
+  const i = idxs[Math.floor(rng() * idxs.length)];
+  G.deck[i] += UPG; G.upgradesDone++;
+  return cardById(G.deck[i]).name;
+}
+function removeCurseCard() {
+  const i = G.deck.findIndex(id => cardById(id).kind === 'curse');
+  if (i < 0) return null;
+  const name = cardById(G.deck[i]).name; G.deck.splice(i, 1); return name;
+}
+function addCurseCard() {
+  const id = 720 + ri(0, 5) * 60 + 2 * 6 + ri(0, 2); // a Cursebrand, tier 1-3
+  G.deck.push(id); return cardById(id).name;
+}
+function gainRandomRelic() {
+  const unowned = RELICS.filter(r => !G.relics.includes(r.id));
+  if (!unowned.length) { G.gold += 40; return '40 gold (all relics owned)'; }
+  const r = pick(unowned); G.relics.push(r.id);
+  if (r.fx.maxHp) { G.playerMaxHp += r.fx.maxHp; healPlayer(r.fx.maxHp); }
+  return r.name;
+}
+function applyEventChoice(choice) {
+  let msg = '';
+  const loseHp = n => { G.playerHp = Math.max(1, G.playerHp - n); };
+  switch (choice.fx) {
+    case 'heal': msg = `Healed ${healPlayer(choice.amt)} life (now ${G.playerHp}/${G.playerMaxHp}).`; break;
+    case 'gold': G.gold += choice.amt; msg = `Gained ${choice.amt} gold (now ${G.gold}).`; break;
+    case 'relicForHp': loseHp(choice.amt); msg = `Lost ${choice.amt} life, gained relic: ${gainRandomRelic()}.`; break;
+    case 'relicCurse': msg = `Gained relic: ${gainRandomRelic()}. Curse added: ${addCurseCard()} (deck ${G.deck.length}).`; break;
+    case 'relicForGold':
+      if (G.gold >= choice.amt) { G.gold -= choice.amt; msg = `Paid ${choice.amt} gold, gained relic: ${gainRandomRelic()}.`; }
+      else msg = `Not enough gold (${G.gold}/${choice.amt}) — they shrug and sell you tea instead: healed ${healPlayer(6)}.`;
+      break;
+    case 'card': { const id = randomCardId(choice.amt, choice.amt + 1); G.deck.push(id); msg = `Drafted ${cardById(id).name} into your deck (${G.deck.length} cards).`; break; }
+    case 'upgradedCard': loseHp(choice.amt); { const id = randomCardId(2, 4) + UPG; G.deck.push(id); G.upgradesDone++; msg = `Lost ${choice.amt} life, gained upgraded ${cardById(id).name} (deck ${G.deck.length}).`; } break;
+    case 'blessingCard': { const id = 720 + ri(0, 5) * 60 + 3 * 6 + (choice.amt - 1); G.deck.push(id); msg = `Added ${cardById(id).name} to your deck (${G.deck.length} cards).`; break; }
+    case 'seerHeal': { const id = 720 + ri(0, 5) * 60 + 0 * 6 + 1; G.deck.push(id); msg = `Healed ${healPlayer(choice.amt)} and added ${cardById(id).name} (deck ${G.deck.length}).`; } break;
+    case 'upgrade': { const n = upgradeRandomCard(); msg = n ? `Upgraded ${n} — stronger numbers, same cost.` : `Nothing left to upgrade — healed ${healPlayer(10)} instead.`; break; }
+    case 'upgradeForHp': loseHp(choice.amt); { const n = upgradeRandomCard(); msg = n ? `Lost ${choice.amt} life, upgraded ${n}.` : `Lost ${choice.amt} life; all cards already upgraded, healed ${healPlayer(8)}.`; } break;
+    case 'removeCurse': { const n = removeCurseCard(); msg = n ? `Curse removed: ${n} burns away (deck ${G.deck.length}).` : `No curse to cleanse — healed ${healPlayer(choice.amt)} instead.`; break; }
+    case 'maxHp': G.gold = Math.max(0, G.gold - 10); G.playerMaxHp += choice.amt; healPlayer(choice.amt); msg = `+${choice.amt} max life (now ${G.playerHp}/${G.playerMaxHp}), gold ${G.gold}.`; break;
+    case 'goldCurse': G.gold += choice.amt; msg = `Gained ${choice.amt} gold (now ${G.gold}). Curse added: ${addCurseCard()}.`; break;
+    case 'thinDeck': {
+      const idxs = G.deck.map((id, i) => i).filter(i => cardById(G.deck[i]).tier <= 2);
+      if (idxs.length && G.deck.length > 12) { const i = idxs[Math.floor(rng() * idxs.length)]; const n = cardById(G.deck[i]).name; G.deck.splice(i, 1); msg = `Burned ${n} — deck thinned to ${G.deck.length} cards.`; }
+      else msg = `Deck already lean — healed ${healPlayer(8)} instead.`;
+      break; }
+    default: msg = 'Nothing happens. The dark shrugs.';
+  }
+  G.lastEventResult = msg; logLine(msg); say(msg);
+  return msg;
+}
+function enterNode(i) {
+  G.mode = 'campaign'; G.node = i; G.act = nodeAct(i);
+  const node = MAP_NODES[i]; G.nodeType = node.type; G.elite = node.type === 'elite';
+  if (!G.deck.length) { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; G.node = i; G.act = nodeAct(i); G.nodeType = node.type; G.elite = node.type === 'elite'; }
+  if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
+  if (node.type === 'event') {
+    G.event = EVENTS[(i * 7 + G.eventsDone * 13 + 3) % EVENTS.length];
+    G.screen = 'event'; say(`${G.event.title} — choose.`);
+  } else if (node.type === 'rest') { G.screen = 'rest'; say('Rest site: heal, upgrade a card (+), or remove a curse.'); }
+  else if (node.type === 'shop') {
+    const priceMul = 1 + G.ascension * 0.05;
+    G.shopItems = [
+      { type: 'card', id: randomCardId(2, 4), price: Math.round(55 * priceMul), sold: false },
+      { type: 'upgraded', id: randomCardId(2, 4) + UPG, price: Math.round(90 * priceMul), sold: false },
+      { type: 'relic', price: Math.round(110 * priceMul), sold: false },
+      { type: 'heal', amt: 25, price: Math.round(40 * priceMul), sold: false },
+      { type: 'upgrade', price: Math.round(60 * priceMul), sold: false },
+      { type: 'removeCurse', price: Math.round(50 * priceMul), sold: false },
+    ];
+    G.screen = 'shop'; say(`Lantern shop — you have ${G.gold} gold.`);
+  } else {
+    startDuel(node.foe, { act: G.act, elite: node.type === 'elite', boss: node.type === 'boss', nodeType: node.type });
+  }
+}
+function advanceNode() {
+  G.campaignDone = Math.max(G.campaignDone, G.node + 1);
+  if (G.node + 1 >= MAP_NODES.length) {
+    G.screen = 'campaign';
+    say('Campaign complete — all 3 acts cleared, the Eclipse Sovereign beaten. Raise Ascension or replay any node.');
+    return;
+  }
+  enterNode(G.node + 1);
 }
 function startDuel(duelistIdx, opts = {}) {
   const d = DUELISTS[duelistIdx % DUELISTS.length];
   G.foe = d;
-  const scale = opts.scale || 1;
+  G.currentDuelOpts = { ...opts };
+  G.act = opts.act || G.act || 1;
+  G.nodeType = opts.nodeType || (d.boss ? 'boss' : 'duel');
+  G.elite = !!opts.elite;
+  // Act + Ascension + Elite scaling: the same duelist is a different fight
+  // in Act III on Ascension 10 than in Act I on Ascension 0.
+  const asc = G.mode === 'campaign' ? G.ascension : 0;
+  const actScale = G.mode === 'campaign' ? ACT_SCALE[G.act - 1] : 1;
+  const scale = (opts.scale || 1) * actScale * (opts.elite ? 1.2 : 1) * (1 + asc * 0.06);
+  G.foeAtkBonus = (G.mode === 'campaign' ? (G.act - 1) : 0) + Math.floor(asc / 3) + (opts.elite ? 2 : 0);
+  G.foeLabel = `${opts.elite ? 'ELITE ' : ''}${d.name}${G.mode === 'campaign' ? ` · Act ${['I', 'II', 'III'][G.act - 1]}` : ''}${asc ? ` · Asc ${asc}` : ''}`;
   G.foeMaxHp = Math.round((opts.foeHp || d.baseHp) * scale);
   G.foeHp = G.foeMaxHp;
-  G.foeHand = d.handSize;
+  G.foeHand = d.handSize + (asc >= 5 ? 1 : 0);
+  G.chainSuit = null; G.chainCount = 0; G.foresight = 0; G.nextEnergy = 0; G.forecastLane = 1;
   G.turn = 1; G.sel = -1;
   G.light = opts.light ? [...opts.light] : [1, 2, 1];
+  if (G.mode === 'campaign' && G.ascension >= 8 && !opts.light) G.light[1] = Math.min(G.light[1], 1);
   if (relicFx('dawnLight')) G.light = G.light.map(v => Math.max(v, 1));
   if (relicFx('startLight')) G.light[1] = Math.max(G.light[1], 2);
   G.lanesPlayed = [[], [], []];
@@ -408,10 +644,12 @@ function drawCards(n) {
 function beginTurn(first = false) {
   if (!first) G.turn++;
   G.maxEnergy = 3;
-  G.energy = G.maxEnergy
+  G.chainSuit = null; G.chainCount = 0;
+  G.energy = G.maxEnergy + (G.nextEnergy || 0)
     + (G.turn === 1 ? relicFx('firstEnergy') : 0)
     + (G.turn % 3 === 0 ? relicFx('thirdEnergy') : 0)
     + (relicFx('desperate') && G.playerHp < G.playerMaxHp / 2 ? 1 : 0);
+  G.nextEnergy = 0;
   if (G.mode === 'puzzle' && first) G.energy = PUZZLES[G.puzzleIdx].energy;
   if (!first) {
     G.block = relicFx('keepBlock') ? Math.floor(G.block / 2) : 0;
@@ -486,19 +724,123 @@ function damageFoe(amount, lane, sourceName) {
   if (sourceName) logLine(sourceName);
   checkEnd();
 }
-function gainBlock(amount, lane) {
+function gainBlock(amount, lane, preLight = null) {
   let b = amount;
-  if (G.light[lane] === 0 && !relicFx('darkBlock')) b = Math.ceil(b / 2);
+  const dark = (preLight != null ? preLight : G.light[lane]) === 0;
+  if (dark && !relicFx('darkBlock')) b = Math.ceil(b / 2);
   G.block += b; G.stats.blocked += b;
   floater(300, 462, `+${b} block`, '#9fd0ff');
   sfx.block();
   return b;
+}
+// ---------- FORECAST: exact result of a card in a lane, before playing ----------
+// Mirrors playCard's arithmetic (light change, chain, foresight, relics,
+// vulnerable, dark-lane block halving, spirit snuff + Echo, overflow).
+const DAMAGE_KINDS = ['attack', 'swift', 'duel', 'echo', 'leech', 'shatter',
+  'mirrorcard', 'bearer', 'colossus', 'pyre', 'gust', 'chain', 'curse',
+  'sacrifice', 'alchemist', 'pilgrim', 'storm', 'grave'];
+function forecastFor(handIdx, lane) {
+  if (handIdx < 0 || handIdx >= G.hand.length) return null;
+  const card = cardById(G.hand[handIdx]);
+  const cost = cardCost(card), v = card.value;
+  const preLight = G.light[lane];
+  const lightGain = 1 + relicFx('doubleLight') + (card.kind === 'sage' && card.tier < 4 ? 1 : 0);
+  const light = clamp(preLight + lightGain, 0, 3);
+  const lightAfter = G.light.map((x, l) => l === lane ? light : clamp(x - 1, 0, 3));
+  if (card.kind === 'bearer') for (let l = 0; l < 3; l++) lightAfter[l] = clamp(lightAfter[l] + 1, 0, 3);
+  if (card.kind === 'pilgrim') for (let l = 0; l < 3; l++) lightAfter[l] = light;
+  const chainBonus = (card.kind === 'chain' || card.kind === 'storm')
+    && G.chainSuit === card.suit.id ? G.chainCount * 3 : 0;
+  const isDamage = DAMAGE_KINDS.includes(card.kind);
+  const foresightBonus = isDamage ? G.foresight : 0;
+  let raw = 0, blockRaw = 0, heal = 0, draw = 0, lifeLoss = 0, energyGain = 0;
+  const notes = [];
+  switch (card.kind) {
+    case 'attack': raw = v + light + relicFx('strikerBonus') + (light >= 3 ? relicFx('brightBonus') : 0) + (preLight === 0 ? relicFx('darkStrike') : 0); break;
+    case 'block': blockRaw = v + relicFx('guardBonus'); break;
+    case 'hex': { const amt = v + light + relicFx('hexBonus');
+      notes.push(`${card.suit.id === 'thorn' ? 'poison' : card.suit.id === 'tide' ? 'frost' : 'burn'} +${amt}`); break; }
+    case 'mend': heal = v + relicFx('mendBonus'); blockRaw = Math.ceil(v / 2); break;
+    case 'swift': raw = v + light; draw = (card.tier >= 4 ? 2 : 1) + relicFx('swiftDraw'); break;
+    case 'ward': blockRaw = v; notes.push(`ward +${(card.tier >= 3 ? 2 : 1) + relicFx('wardPlus')}`); break;
+    case 'duel': raw = v + light; notes.push(`weak +${1 + Math.floor(card.tier / 3) + relicFx('duelWeak') + relicFx('weakPlus')}`); break;
+    case 'sage': draw = 1 + Math.floor(card.tier / 2); if (card.tier >= 4) energyGain += 1;
+      if (relicFx('sageBlock')) notes.push(`block +${relicFx('sageBlock')}`); break;
+    case 'pyre': raw = v + relicFx('pyreBonus') + light; notes.push('hits EVERY spirit'); break;
+    case 'colossus': raw = v + light; if (card.tier >= 5) blockRaw = 8; break;
+    case 'echo': raw = v + light * 2; break;
+    case 'leech': raw = v + light; heal = Math.ceil((raw + foresightBonus) / 2); break;
+    case 'rally': blockRaw = v; draw = 1; break;
+    case 'shatter': raw = preLight === 0 ? v * 2 : v + light; if (preLight === 0) notes.push('SHATTER dark x2'); break;
+    case 'kindle': energyGain += 1; heal = v; break;
+    case 'thornwall': blockRaw = v; notes.push(`poison +${2 + card.tier}`); break;
+    case 'gust': raw = v + light; draw = 1; notes.push('hits EVERY spirit'); break;
+    case 'mirrorcard': raw = v + light; blockRaw = light * 2; break;
+    case 'oathcard': blockRaw = v; notes.push('Oath +1'); break;
+    case 'bearer': raw = v; notes.push('all lanes +1 light'); break;
+    case 'seer': draw = 1 + Math.floor(card.tier / 2); blockRaw = light * 2;
+      notes.push(`FORESIGHT +${2 + card.tier}`); break;
+    case 'chain': raw = v + light + chainBonus; if (chainBonus) notes.push(`CHAIN x${G.chainCount} +${chainBonus}`); break;
+    case 'curse': raw = v + light; lifeLoss = 2 + Math.floor(card.tier / 2); notes.push(`lose ${lifeLoss} life, exhaust`); break;
+    case 'blessing': heal = v; blockRaw = Math.ceil(v / 2); notes.push('ward +1'); break;
+    case 'sacrifice': raw = v + light; lifeLoss = 3 + Math.floor(card.tier / 2); energyGain += 1;
+      notes.push(`lose ${lifeLoss} life, +1 ember, exhaust`); break;
+    case 'alchemist': raw = v + Math.floor(G.block / 2) + light; notes.push(`spend ${Math.floor(G.block / 2)} block`); break;
+    case 'timekeeper': blockRaw = v; draw = 1; notes.push('+1 ember next turn'); break;
+    case 'pilgrim': raw = v + light; notes.push(`all lanes light = ${light}`); break;
+    case 'storm': raw = v + chainBonus; notes.push('hits EVERY spirit');
+      if (chainBonus) notes.push(`CHAIN x${G.chainCount} +${chainBonus}`); break;
+    case 'grave': raw = v + light; heal = Math.min(8, G.exhausted.length * 2);
+      notes.push(`heal ${heal} (${G.exhausted.length} exhausted)`); break;
+  }
+  if (foresightBonus) { raw += foresightBonus; notes.push(`FORESIGHT +${foresightBonus}`); }
+  const mirrorRaw = (card.kind === 'attack' && relicFx('mirror') && !G.mirrorUsed) ? Math.ceil(raw / 2) : 0;
+  if (mirrorRaw) notes.push(`Mirror +${mirrorRaw}`);
+  const vulnMul = x => (G.fStatus.vuln > 0 ? Math.round(x * 1.5) : x);
+  const damage = isDamage ? vulnMul(raw) + (mirrorRaw ? vulnMul(mirrorRaw) : 0) : 0;
+  if (isDamage && G.fStatus.vuln > 0) notes.push('vulnerable x1.5');
+  const aoe = ['pyre', 'gust', 'storm'].includes(card.kind);
+  const spirit = G.intents[lane];
+  let snuff = false, overflow = 0, spiritHpAfter = spirit ? spirit.hp : null, echoes = 0;
+  if (isDamage && !aoe) {
+    if (spirit) {
+      snuff = damage >= spirit.hp;
+      spiritHpAfter = Math.max(0, spirit.hp - damage);
+      overflow = Math.max(0, damage - spirit.hp);
+      if (snuff) echoes = 1;
+    } else overflow = damage;
+  }
+  if (aoe && isDamage) {
+    echoes = G.intents.filter((sp, l) => sp && vulnMul(l === lane ? raw : Math.max(0, raw - foresightBonus - (card.kind === 'storm' ? 0 : light))) >= sp.hp).length;
+    if (echoes) notes.push(`snuffs ${echoes} spirit${echoes > 1 ? 's' : ''} +Echo`);
+  }
+  let block = blockRaw ? (preLight === 0 && !relicFx('darkBlock') ? Math.ceil(blockRaw / 2) : blockRaw) : 0;
+  if (blockRaw && preLight === 0 && !relicFx('darkBlock')) notes.push('dark lane: block halved');
+  block += relicFx('lightBlock') + (cost === 0 ? relicFx('freeBlock') : 0)
+    + (card.kind === 'sage' ? relicFx('sageBlock') : 0);
+  const healActual = Math.min(heal, G.playerMaxHp - G.playerHp + lifeLoss);
+  const handSpace = 9 - (G.hand.length - 1) + (echoes ? 1 : 0);
+  const drawActual = Math.min(draw, Math.max(0, handSpace), G.drawPile.length + G.discard.length + 1);
+  return {
+    cardName: card.name, kind: card.kind, lane, cost, affordable: cost <= G.energy,
+    damage, rawDamage: raw, block, heal: healActual, draw: drawActual, lifeLoss,
+    energyAfter: G.energy - cost + energyGain,
+    lightBefore: [...G.light], lightAfter, preLight, light,
+    snuff, overflow, spiritHpAfter, spiritHp: spirit ? spirit.hp : null,
+    foeHpAfter: Math.max(0, G.foeHp - overflow), echoes, chainBonus, foresightBonus,
+    notes, aoe,
+  };
 }
 function playCard(handIdx, lane) {
   if (G.screen !== 'battle' || handIdx < 0 || handIdx >= G.hand.length) return false;
   const card = cardById(G.hand[handIdx]);
   const cost = cardCost(card);
   if (cost > G.energy) { say(`Not enough ember: ${card.name} costs ${cost}, you have ${G.energy}.`); return false; }
+  const preLight = G.light[lane];
+  const chainBonus = (card.kind === 'chain' || card.kind === 'storm')
+    && G.chainSuit === card.suit.id ? G.chainCount * 3 : 0;
+  const foresightBonus = DAMAGE_KINDS.includes(card.kind) ? G.foresight : 0;
+  if (foresightBonus) G.foresight = 0;
   G.energy -= cost;
   G.hand.splice(handIdx, 1);
   G.sel = -1; G.stats.played++;
@@ -514,21 +856,23 @@ function playCard(handIdx, lane) {
   const v = card.value;
   G.cardsThisDuel++;
   if (light >= 3) G.blazingPlays++;
-  if (light === 0 && ['attack', 'swift', 'duel', 'echo', 'leech', 'shatter', 'mirrorcard', 'bearer'].includes(card.kind)) G.darkStrikes++;
+  if (preLight === 0 && DAMAGE_KINDS.includes(card.kind)) G.darkStrikes++;
+  // CHAIN tracking: consecutive same-suit cards this turn build the combo.
+  if (G.chainSuit === card.suit.id) G.chainCount++; else { G.chainSuit = card.suit.id; G.chainCount = 1; }
   sfx.play();
   logLine(`Played ${card.name} into ${LANES[lane]} (light ${light}).`);
   switch (card.kind) {
     case 'attack': {
-      let dmg = v + light + relicFx('strikerBonus')
+      let dmg = v + light + relicFx('strikerBonus') + foresightBonus
         + (light >= 3 ? relicFx('brightBonus') : 0)
-        + (light === 0 ? relicFx('darkStrike') : 0);
+        + (preLight === 0 ? relicFx('darkStrike') : 0);
       damageFoe(dmg, lane, `${card.name} strikes for ${dmg} (value ${v} + light ${light}).`);
       if (relicFx('mirror') && !G.mirrorUsed && G.screen === 'battle') {
         G.mirrorUsed = true; damageFoe(Math.ceil(dmg / 2), lane, 'Mirror Shard echoes the strike.');
       }
       break;
     }
-    case 'block': gainBlock(v + relicFx('guardBonus'), lane); break;
+    case 'block': gainBlock(v + relicFx('guardBonus'), lane, preLight); break;
     case 'hex': {
       const amt = v + light + relicFx('hexBonus');
       const key = card.suit.id === 'thorn' ? 'poison' : card.suit.id === 'tide' ? 'frost' : 'burn';
@@ -541,21 +885,21 @@ function playCard(handIdx, lane) {
       const heal = v + relicFx('mendBonus');
       G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
       floater(180, 462, `+${heal} life`, '#8affa8');
-      gainBlock(Math.ceil(v / 2), lane);
+      gainBlock(Math.ceil(v / 2), lane, preLight);
       break;
     }
     case 'swift': {
-      damageFoe(v + light, lane, `${card.name} darts for ${v + light}.`);
+      damageFoe(v + light + foresightBonus, lane, `${card.name} darts for ${v + light + foresightBonus}.`);
       drawCards((card.tier >= 4 ? 2 : 1) + relicFx('swiftDraw'));
       break;
     }
     case 'ward': {
-      gainBlock(v, lane);
+      gainBlock(v, lane, preLight);
       G.pStatus.ward = (G.pStatus.ward || 0) + (card.tier >= 3 ? 2 : 1) + relicFx('wardPlus');
       break;
     }
     case 'duel': {
-      damageFoe(v + light, lane, `${card.name} duels for ${v + light}.`);
+      damageFoe(v + light + foresightBonus, lane, `${card.name} duels for ${v + light + foresightBonus}.`);
       G.fStatus.weak = (G.fStatus.weak || 0) + 1 + Math.floor(card.tier / 3) + relicFx('duelWeak') + relicFx('weakPlus');
       break;
     }
@@ -567,34 +911,34 @@ function playCard(handIdx, lane) {
     }
     case 'pyre': {
       for (let l = 0; l < 3; l++) {
-        if (G.intents[l]) damageFoe(v + relicFx('pyreBonus') + (l === lane ? light : 0), l, null);
+        if (G.intents[l]) damageFoe(v + relicFx('pyreBonus') + (l === lane ? light + foresightBonus : 0), l, null);
         if (G.screen !== 'battle') break;
       }
       logLine(`${card.name} burns every lane.`);
       break;
     }
     case 'colossus': {
-      damageFoe(v + light, lane, `${card.name} falls for ${v + light}.`);
-      if (card.tier >= 5) gainBlock(8, lane);
+      damageFoe(v + light + foresightBonus, lane, `${card.name} falls for ${v + light + foresightBonus}.`);
+      if (card.tier >= 5) gainBlock(8, lane, preLight);
       break;
     }
     case 'echo': {
-      const dmg = v + light * 2;
+      const dmg = v + light * 2 + foresightBonus;
       damageFoe(dmg, lane, `${card.name} echoes for ${dmg} (value ${v} + twice light ${light}).`);
       break;
     }
     case 'leech': {
-      const dmg = v + light;
+      const dmg = v + light + foresightBonus;
       damageFoe(dmg, lane, `${card.name} drains for ${dmg}.`);
       const heal = Math.ceil(dmg / 2);
       G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
       floater(180, 462, `+${heal} life`, '#8affa8');
       break;
     }
-    case 'rally': gainBlock(v, lane); drawCards(1); break;
+    case 'rally': gainBlock(v, lane, preLight); drawCards(1); break;
     case 'shatter': {
-      const dmg = light === 0 ? v * 2 : v + light;
-      damageFoe(dmg, lane, light === 0 ? `${card.name} SHATTERS the dark for ${dmg}.` : `${card.name} cracks for ${dmg}.`);
+      const dmg = (preLight === 0 ? v * 2 : v + light) + foresightBonus;
+      damageFoe(dmg, lane, preLight === 0 ? `${card.name} SHATTERS the dark for ${dmg}.` : `${card.name} cracks for ${dmg}.`);
       break;
     }
     case 'kindle': {
@@ -604,7 +948,7 @@ function playCard(handIdx, lane) {
       break;
     }
     case 'thornwall': {
-      gainBlock(v, lane);
+      gainBlock(v, lane, preLight);
       const amt = 2 + card.tier;
       G.fStatus.poison = (G.fStatus.poison || 0) + amt;
       floater(430, 60, `poison +${amt}`, '#5fd35f');
@@ -612,7 +956,7 @@ function playCard(handIdx, lane) {
     }
     case 'gust': {
       for (let l = 0; l < 3; l++) {
-        if (G.intents[l]) damageFoe(v + (l === lane ? light : 0), l, null);
+        if (G.intents[l]) damageFoe(v + (l === lane ? light + foresightBonus : 0), l, null);
         if (G.screen !== 'battle') break;
       }
       logLine(`${card.name} gusts through every lane.`);
@@ -620,12 +964,12 @@ function playCard(handIdx, lane) {
       break;
     }
     case 'mirrorcard': {
-      damageFoe(v + light, lane, `${card.name} reflects for ${v + light}.`);
-      if (light > 0) gainBlock(light * 2, lane);
+      damageFoe(v + light + foresightBonus, lane, `${card.name} reflects for ${v + light + foresightBonus}.`);
+      if (light > 0) gainBlock(light * 2, lane, preLight);
       break;
     }
     case 'oathcard': {
-      gainBlock(v, lane);
+      gainBlock(v, lane, preLight);
       if (G.oath && !G.oathDone) {
         // Advance the oath directly, whatever its kind.
         G.snuffed += G.oath.kind === 'snuff' ? 1 : 0;
@@ -637,9 +981,81 @@ function playCard(handIdx, lane) {
       break;
     }
     case 'bearer': {
-      damageFoe(v, lane, `${card.name} bears the light for ${v}.`);
+      damageFoe(v + foresightBonus, lane, `${card.name} bears the light for ${v + foresightBonus}.`);
       for (let l = 0; l < 3; l++) G.light[l] = clamp(G.light[l] + 1, 0, 3);
       logLine('Every lantern brightens +1.');
+      break;
+    }
+    case 'seer': {
+      G.foresight += 2 + card.tier;
+      floater(laneX(lane), 210, `FORESIGHT +${2 + card.tier}`, '#a8e2ff');
+      logLine(`${card.name} forecasts: next strike +${2 + card.tier}.`);
+      gainBlock(light * 2, lane, preLight);
+      drawCards(1 + Math.floor(card.tier / 2));
+      break;
+    }
+    case 'chain': {
+      const dmg = v + light + chainBonus + foresightBonus;
+      damageFoe(dmg, lane, chainBonus
+        ? `${card.name} CHAINS x${chainBonus / 3} for ${dmg} (value ${v} + light ${light} + chain ${chainBonus}).`
+        : `${card.name} strikes for ${dmg}. Play another ${card.suit.name} card to build CHAIN.`);
+      break;
+    }
+    case 'curse': {
+      const loss = 2 + Math.floor(card.tier / 2);
+      G.playerHp = Math.max(1, G.playerHp - loss);
+      floater(180, 462, `-${loss} life (curse)`, '#c99aff');
+      damageFoe(v + light + foresightBonus, lane, `${card.name} curses for ${v + light + foresightBonus}, costing ${loss} life.`);
+      break;
+    }
+    case 'blessing': {
+      const heal = Math.min(v, G.playerMaxHp - G.playerHp);
+      G.playerHp += heal;
+      floater(180, 462, `+${heal} life`, '#8affa8');
+      gainBlock(Math.ceil(v / 2), lane, preLight);
+      G.pStatus.ward = (G.pStatus.ward || 0) + 1;
+      logLine(`${card.name} blesses: heal ${heal}, ward +1.`);
+      break;
+    }
+    case 'sacrifice': {
+      const loss = 3 + Math.floor(card.tier / 2);
+      G.playerHp = Math.max(1, G.playerHp - loss);
+      G.energy += 1;
+      floater(180, 462, `-${loss} life, +1 ember`, '#ff8a6b');
+      damageFoe(v + light + foresightBonus, lane, `${card.name}: sacrifice ${loss} life, strike ${v + light + foresightBonus}.`);
+      break;
+    }
+    case 'alchemist': {
+      const spent = Math.floor(G.block / 2); G.block -= spent;
+      damageFoe(v + spent + light + foresightBonus, lane,
+        `${card.name} transmutes ${spent} block into ${v + spent + light + foresightBonus} damage.`);
+      break;
+    }
+    case 'timekeeper': {
+      gainBlock(v, lane, preLight);
+      G.nextEnergy += 1;
+      logLine(`${card.name}: +1 ember next turn.`);
+      drawCards(1);
+      break;
+    }
+    case 'pilgrim': {
+      damageFoe(v + light + foresightBonus, lane, `${card.name} strikes for ${v + light + foresightBonus}.`);
+      for (let l = 0; l < 3; l++) G.light[l] = light;
+      logLine(`Every lantern now burns at light ${light}.`);
+      break;
+    }
+    case 'storm': {
+      for (let l = 0; l < 3; l++) {
+        if (G.intents[l]) damageFoe(v + chainBonus + (l === lane ? foresightBonus : 0), l, null);
+        if (G.screen !== 'battle') break;
+      }
+      logLine(chainBonus ? `${card.name} storms every lane with CHAIN +${chainBonus}.` : `${card.name} storms every lane.`);
+      break;
+    }
+    case 'grave': {
+      damageFoe(v + light + foresightBonus, lane, `${card.name} strikes for ${v + light + foresightBonus}.`);
+      const heal = Math.min(8, G.exhausted.length * 2, G.playerMaxHp - G.playerHp);
+      if (heal > 0) { G.playerHp += heal; floater(180, 462, `+${heal} life`, '#8affa8'); }
       break;
     }
   }
@@ -718,23 +1134,28 @@ function checkEnd(forceLose = false) {
   if (G.screen !== 'battle') return true;
   if (G.foeHp <= 0) {
     G.foeHp = 0; G.stats.duelsWon++; G.streak++;
-    if (G.mode === 'campaign') G.campaignDone = Math.max(G.campaignDone, G.node + 1);
+    if (G.mode === 'campaign') G.campaignDone = Math.max(G.campaignDone, G.node + 1); // node cleared
     if (G.mode === 'puzzle') G.puzzlesDone = Math.max(G.puzzlesDone, G.puzzleIdx + 1);
     if (G.oath && G.oath.kind === 'swift' && G.turn <= G.oath.target) G.oathDone = true;
     const oathHeal = G.oathDone ? 10 : 0;
     if (G.oathDone) { G.oathsKept++; logLine(`Oath reward: +10 life (${G.oath.name} kept).`); }
     const heal = oathHeal + relicFx('winHeal') + (relicFx('duskHeal') ? G.light.filter(v => v > 0).length * 2 : 0);
     if (heal) G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
-    // Rewards: draft 1 of 3 (or 4) cards + a relic every other duel.
+    const goldWon = 25 + G.act * 5 + (G.elite ? 30 : 0) + (G.nodeType === 'boss' ? 50 : 0);
+    G.gold += goldWon;
+    logLine(`Victory spoils: +${goldWon} gold (now ${G.gold}).`);
+    // Rewards: draft 1 of 3 (or 4) cards — the last is an upgraded (+) card —
+    // plus a relic every other duel, and always after elites/bosses.
     const tierCap = clamp(2 + Math.floor(G.stats.duelsWon / 2), 2, 6);
     const n = 3 + relicFx('draftPlus');
     G.rewardCards = [];
-    while (G.rewardCards.length < n) {
+    while (G.rewardCards.length < n - 1) {
       const id = randomCardId(1, tierCap);
       if (!G.rewardCards.includes(id)) G.rewardCards.push(id);
     }
+    G.rewardCards.push(randomCardId(1, tierCap) + UPG);
     const unowned = RELICS.filter(r => !G.relics.includes(r.id));
-    G.rewardRelic = (G.stats.duelsWon % 2 === 1 && unowned.length) ? pick(unowned) : null;
+    G.rewardRelic = ((G.stats.duelsWon % 2 === 1 || G.elite || G.nodeType === 'boss') && unowned.length) ? pick(unowned) : null;
     G.screen = 'victory'; sfx.win();
     say(`Victory over ${G.foe.name}. Draft a card, then take the next duel.`);
     return true;
@@ -748,7 +1169,7 @@ function checkEnd(forceLose = false) {
   return false;
 }
 function claimReward(cardId) {
-  if (cardId != null) { G.deck.push(cardId); logLine(`Drafted ${cardById(cardId).name} into your deck (${G.deck.length} cards).`); }
+  if (cardId != null) { G.deck.push(cardId); if (isUpgraded(cardId)) G.upgradesDone++; logLine(`Drafted ${cardById(cardId).name} into your deck (${G.deck.length} cards).`); }
   if (G.rewardRelic) {
     G.relics.push(G.rewardRelic.id);
     if (G.rewardRelic.fx.maxHp) {
@@ -762,19 +1183,13 @@ function claimReward(cardId) {
 }
 function nextDuel() {
   if (G.mode === 'campaign') {
-    G.node++;
-    if (G.node >= CAMPAIGN_NODES.length) {
-      G.screen = 'campaign';
-      say('Campaign complete — the Eclipse Sovereign is beaten. Pick any node to replay, or press N for Endless Night.');
-      return;
-    }
-    startDuel(CAMPAIGN_NODES[G.node]);
+    advanceNode();
   } else if (G.mode === 'endless' || G.mode === 'daily') {
     const idx = ri(0, DUELISTS.length - 1);
     startDuel(idx, { scale: 1 + G.streak * 0.18 });
     G.playerHp = Math.min(G.playerMaxHp, G.playerHp + 10);
   } else if (G.mode === 'gauntlet') {
-    startDuel(ri(0, 15), { scale: 1 + G.streak * 0.12 });
+    startDuel(ri(0, 23), { scale: 1 + G.streak * 0.12 });
     G.playerHp = Math.min(G.playerMaxHp, G.playerHp + 8);
   } else if (G.mode === 'puzzle') {
     G.puzzleIdx = Math.min(PUZZLES.length - 1, G.puzzleIdx + 1);
@@ -962,7 +1377,7 @@ function drawCardFace(card, x, y, w, h, opts = {}) {
   const grad = ctx.createLinearGradient(x, y, x, y + h);
   grad.addColorStop(0, '#232946'); grad.addColorStop(0.55, '#171c33'); grad.addColorStop(1, suit.dark);
   rr(x, y, w, h, 12); ctx.fillStyle = grad; ctx.fill();
-  ctx.strokeStyle = opts.selected ? '#ffd76b' : suit.color;
+  ctx.strokeStyle = opts.selected ? '#ffd76b' : card.upgraded ? '#ffd76b' : suit.color;
   ctx.lineWidth = opts.selected ? 3.5 : 2; ctx.stroke();
   rr(x + 5, y + 5, w - 10, h - 10, 9);
   ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1; ctx.stroke();
@@ -1006,10 +1421,13 @@ function drawCardFace(card, x, y, w, h, opts = {}) {
   // big value + kind
   const vy = ay + ah + 22;
   txt(String(card.value), x + 30, vy, 36, '#ffd76b', 'center', 900);
-  txt(card.kind === 'block' || card.kind === 'ward' ? 'BLOCK' : card.kind === 'mend' ? 'HEAL' : card.kind === 'hex' ? 'HEX' : card.kind === 'sage' ? 'DRAW' : 'DAMAGE',
+  txt(card.kind === 'block' || card.kind === 'ward' || card.kind === 'timekeeper' ? 'BLOCK'
+    : card.kind === 'mend' || card.kind === 'blessing' ? 'HEAL'
+    : card.kind === 'hex' ? 'HEX' : card.kind === 'sage' || card.kind === 'seer' ? 'DRAW' : 'DAMAGE',
     x + 30, vy + 24, 9, '#b9c2e0', 'center', 800);
   txt(card.role.noun.toUpperCase(), x + w - 14, vy - 8, 11, suit.color, 'right', 800);
-  txt(card.exhaust ? 'EXHAUST' : 'LANTERN CARD', x + w - 14, vy + 10, 9.5, '#8d97bb', 'right', 700);
+  txt(card.upgraded ? 'UPGRADED +' : card.exhaust ? 'EXHAUST' : 'LANTERN CARD',
+    x + w - 14, vy + 10, 9.5, card.upgraded ? '#ffd76b' : '#8d97bb', 'right', 700);
   // rules text
   wrap(card.text, x + 12, vy + 38, w - 24, 11, '#e8e2d0', 13.5, 'left', 500);
   // tier pips along the bottom
@@ -1064,7 +1482,7 @@ function drawBattle() {
   // --- foe strip ---
   panel(16, 12, 1248, 92);
   spiritPortrait(foe.suit, 66, 56, 34, foe.idx);
-  txt(foe.name + (foe.boss ? '  ★ BOSS' : ''), 116, 34, 21, '#fff6dd', 'left', 800);
+  txt((G.foeLabel || foe.name) + (foe.boss ? '  ★ BOSS' : ''), 116, 34, 19, '#fff6dd', 'left', 800);
   suitIcon(foe.suit, 122, 62, 10);
   txt(`${foe.suit.name} duelist`, 140, 62, 13, foe.suit.color, 'left', 700);
   lifeBar(116, 74, 300, G.foeHp, G.foeMaxHp, '#e05252');
@@ -1086,10 +1504,10 @@ function drawBattle() {
   ctx.strokeStyle = foe.suit.color; ctx.stroke();
   txt(`${n} cards in hand`, 742, 95, 13, '#fff6dd', 'center', 800);
   // right: mode / turn / piles
-  txt(`${G.mode.toUpperCase()}${G.mode === 'campaign' ? ` · DUEL ${G.node + 1}/12` : G.mode === 'puzzle' ? ` ${G.puzzleIdx + 1}/12` : ` · STREAK ${G.streak}`}`,
+  txt(`${G.mode.toUpperCase()}${G.mode === 'campaign' ? ` · ACT ${['I', 'II', 'III'][G.act - 1]} · NODE ${G.node + 1}/24 · ASC ${G.ascension}` : G.mode === 'puzzle' ? ` ${G.puzzleIdx + 1}/12` : ` · STREAK ${G.streak}`}`,
     1240, 30, 14, '#ffd76b', 'right', 800);
   txt(`Turn ${G.turn}`, 1240, 54, 20, '#fff6dd', 'right', 800);
-  txt(`Deck ${G.drawPile.length} · Discard ${G.discard.length} · Exhaust ${G.exhausted.length}`,
+  txt(`Deck ${G.drawPile.length} · Discard ${G.discard.length} · Exhaust ${G.exhausted.length} · ${G.gold} gold`,
     1240, 80, 13, '#b9c2e0', 'right', 600);
 
   // --- three lantern lanes ---
@@ -1105,7 +1523,7 @@ function drawBattle() {
     }
     panel(x, y, w, h, light === 0 ? 'rgba(10,12,26,0.94)' : 'rgba(24,22,44,0.92)',
       flash ? '#ffd76b' : G.sel >= 0 ? '#c9a24d' : '#4a5578');
-    if (G.sel >= 0) hit(x, y, w, h, () => playCard(G.sel, lane), `lane ${lane}`);
+    hit(x, y, w, h, () => { if (G.sel >= 0) playCard(G.sel, lane); else G.forecastLane = lane; }, `lane ${lane}`);
     lantern(cx - 150, y + 42, 21, light);
     txt(LANES[lane].toUpperCase(), cx - 118, y + 32, 17, light === 0 ? '#8d97bb' : '#ffe3ae', 'left', 800);
     txt(light === 0 ? 'DARK — foes +2 ATK, block halved'
@@ -1123,17 +1541,17 @@ function drawBattle() {
     // intent spirit card face-up in the lane
     const s = G.intents[lane];
     if (s) {
-      const iw = 168, ih = 196, ix = cx - iw / 2, iy = y + 78;
+      const iw = 168, ih = 176, ix = cx - iw / 2, iy = y + 72;
       rr(ix + 3, iy + 5, iw, ih, 12); ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();
       const grad = ctx.createLinearGradient(ix, iy, ix, iy + ih);
       grad.addColorStop(0, '#33203a'); grad.addColorStop(1, s.suit.dark);
       rr(ix, iy, iw, ih, 12); ctx.fillStyle = grad; ctx.fill();
       ctx.strokeStyle = '#e05252'; ctx.lineWidth = 2.2; ctx.stroke();
       txt('INTENT — WILL STRIKE', cx, iy + 16, 10.5, '#ff9a8a', 'center', 800);
-      spiritPortrait(s.suit, cx, iy + 64, 34, lane + s.name.length);
-      txt(s.name, cx, iy + 114, 16, '#fff6dd', 'center', 800);
-      suitIcon(s.suit, cx - 44, iy + 134, 9);
-      txt(`${s.suit.name} spirit`, cx + 8, iy + 134, 12, s.suit.color, 'center', 700);
+      spiritPortrait(s.suit, cx, iy + 58, 31, lane + s.name.length);
+      txt(s.name, cx, iy + 100, 16, '#fff6dd', 'center', 800);
+      suitIcon(s.suit, cx - 44, iy + 116, 9);
+      txt(`${s.suit.name} spirit`, cx + 8, iy + 116, 12, s.suit.color, 'center', 700);
       // HP and ATK badges, big numerals
       const effAtk = Math.max(0, s.atk + (light === 0 && !relicFx('nightLens') ? 2 : 0)
         - (G.fStatus.frost > 0 ? 2 : 0) - (G.fStatus.weak > 0 ? 2 : 0));
@@ -1152,13 +1570,30 @@ function drawBattle() {
       txt('Strikes here hit the duelist directly.', cx, y + 196, 12.5, '#6b7595', 'center', 500);
       lantern(cx, y + 130, 16, light);
     }
-    // cards you have played into this lane this duel
-    const played = G.lanesPlayed[lane];
-    if (played.length) {
-      txt(`Your cards here: ${played.length}`, x + 16, y + h - 16, 12, '#b9c2e0', 'left', 600);
-      played.slice(-5).forEach((id, i) => {
-        drawCardBack(x + w - 34 - i * 20, y + h - 40, 28, 38, cardById(id).suit.color, 0);
-      });
+    // FORECAST bar: exact outcome of the selected/hovered card in THIS lane.
+    const fIdx = G.sel >= 0 ? G.sel : G.hover;
+    const fc = (G.screen === 'battle' && fIdx >= 0) ? forecastFor(fIdx, lane) : null;
+    if (fc) {
+      const chosen = G.forecastLane === lane;
+      rr(x + 8, y + h - 42, w - 16, 36, 9);
+      ctx.fillStyle = chosen ? 'rgba(77,58,5,0.97)' : 'rgba(13,16,34,0.94)'; ctx.fill();
+      ctx.strokeStyle = chosen ? '#ffd76b' : '#4a5578'; ctx.lineWidth = chosen ? 2.2 : 1.2; ctx.stroke();
+      const main = fc.damage > 0
+        ? `FORECAST ${['Q', 'W', 'E'][lane]}: ${fc.damage} DMG${fc.aoe ? ' to EVERY spirit' : fc.snuff ? ` → SNUFF +ECHO · overflow ${fc.overflow}` : fc.spiritHp != null ? ` → spirit ${fc.spiritHp}→${fc.spiritHpAfter} HP` : ` → duelist ${G.foeHp}→${fc.foeHpAfter}`}`
+        : `FORECAST ${['Q', 'W', 'E'][lane]}: ${fc.block ? `+${fc.block} BLOCK` : ''}${fc.heal ? ` heal +${fc.heal}` : ''}${fc.draw ? ` draw ${fc.draw}` : ''}${fc.notes.length ? ' · ' + fc.notes[0] : ''}`;
+      txt(main, cx, y + h - 31, 13.5, chosen ? '#ffe3ae' : '#d8def2', 'center', 800);
+      txt(`light ${fc.lightBefore.join('/')} → ${fc.lightAfter.join('/')} · ember ${G.energy}→${fc.energyAfter}${fc.block && fc.damage ? ` · block +${fc.block}` : ''}${fc.heal && fc.damage ? ` · heal +${fc.heal}` : ''}${fc.draw && fc.damage ? ` · draw ${fc.draw}` : ''}${fc.notes.length && fc.damage ? ' · ' + fc.notes.join(' · ') : ''}`,
+        cx, y + h - 15, 11.5, '#b9c2e0', 'center', 600);
+    } else {
+      const played = G.lanesPlayed[lane];
+      if (played.length) {
+        txt(`Your cards here: ${played.length}`, x + 16, y + h - 16, 12, '#b9c2e0', 'left', 600);
+        played.slice(-5).forEach((id, i) => {
+          drawCardBack(x + w - 34 - i * 20, y + h - 40, 28, 38, cardById(id).suit.color, 0);
+        });
+      } else {
+        txt('Select a card — FORECAST shows exact damage / block / light here', cx, y + h - 20, 11.5, '#6b7595', 'center', 600);
+      }
     }
   }
 
@@ -1197,7 +1632,9 @@ function drawBattle() {
     lantern(rx, 462, 8, 2, '#c99aff');
   });
   if (!G.relics.length) txt('none yet — win duels to earn them', 760, 462, 12.5, '#8d97bb', 'left', 500);
-  // log (last two lines)
+  txt(`CHAIN ${G.chainSuit ? suitById(G.chainSuit).name + ' x' + G.chainCount : '—'} · FORESIGHT +${G.foresight}${G.nextEnergy ? ` · +${G.nextEnergy} ember next turn` : ''}`,
+    540, 490, 12, '#a8e2ff', 'left', 800);
+  // log (last line)
   txt((G.log[0] || '').slice(0, 54), 752, 490, 11.5, '#b9c2e0', 'left', 500);
   button(1086, 432, 162, 56, 'END TURN  ⏎', () => endTurn(), '#ffb347', 18);
   txt('Space', 1167, 496, 11, '#8d97bb', 'center', 600);
@@ -1206,8 +1643,9 @@ function drawBattle() {
   const hand = G.hand, cw = 172, ch = 234;
   const spacing = hand.length <= 1 ? 0 : Math.min(178, (W - 220) / Math.max(1, hand.length - 1));
   const startX = 640 - (spacing * (hand.length - 1)) / 2 - cw / 2;
-  txt('YOUR HAND — keys 1–7 select, Q/W/E play into a lane (or click card, then lane)',
-    640, 516, 13, '#b9c2e0', 'center', 700);
+  txt('YOUR HAND — 1–7 select · Q/W/E play · ←/→ forecast lane', 640, 516, 12.5, '#8d97bb', 'center', 700);
+  button(16, 502, 118, 28, 'CODEX (K)', () => { G.prevScreen = G.screen; G.screen = 'codex'; }, '#8d97bb', 12);
+  button(1146, 502, 118, 28, 'DECK (V)', () => { G.prevScreen = G.screen; G.screen = 'deck'; }, '#8d97bb', 12);
   hand.forEach((id, i) => {
     const card = cardById(id);
     const sel = G.sel === i, hov = G.hover === i;
@@ -1224,10 +1662,20 @@ function drawBattle() {
     }, `hand ${i}`);
   });
   if (!hand.length) txt('Hand empty — end the turn to draw again.', 640, 640, 18, '#8d97bb', 'center', 600);
-  if (G.screen === 'battle' && G.sel >= 0 && hand[G.sel] != null) {
-    const c = cardById(hand[G.sel]);
-    txt(`Selected: ${c.name} (cost ${cardCost(c)}) → Q West · W Heart · E East. Playing it lights that lane, darkens the rest.`,
-      640, 784, 14, '#ffd76b', 'center', 700);
+  const sIdx = G.sel >= 0 ? G.sel : G.hover;
+  if (G.screen === 'battle' && sIdx >= 0 && hand[sIdx] != null) {
+    const fc = forecastFor(sIdx, G.forecastLane);
+    const line = `FORECAST → ${LANES[G.forecastLane]}: ${fc.cardName} (cost ${fc.cost})`
+      + (fc.damage ? ` deals ${fc.damage}${fc.snuff ? `, SNUFFS the spirit (+Echo), overflow ${fc.overflow}` : ''}` : '')
+      + (fc.block ? `, +${fc.block} block` : '') + (fc.heal ? `, heal +${fc.heal}` : '')
+      + (fc.draw ? `, draw ${fc.draw}` : '')
+      + ` · light ${fc.lightBefore.join('/')}→${fc.lightAfter.join('/')} · ember ${G.energy}→${fc.energyAfter}`
+      + (fc.notes.length ? ` · ${fc.notes.join(' · ')}` : '')
+      + ` · press ${['Q', 'W', 'E'][G.forecastLane]} to play`;
+    let size = 14;
+    ctx.font = `700 ${size}px Georgia, serif`;
+    while (ctx.measureText(line).width > 1240 && size > 10) { size -= 0.5; ctx.font = `700 ${size}px Georgia, serif`; }
+    txt(line, 640, 784, size, '#ffd76b', 'center', 700);
   }
 }
 
@@ -1239,13 +1687,13 @@ function drawTitle() {
   lantern(360, 176, 34, 3); lantern(920, 176, 34, 3); lantern(640, 150, 26, 2, '#c99aff');
   txt('LANTERNFALL', 640, 196, 64, '#ffd76b', 'center', 900);
   txt('D U E L S', 640, 248, 34, '#fff6dd', 'center', 800);
-  wrap('Every card lights its lane and darkens the others — and snuffed spirits return as Echoes in your hand.',
-    640, 292, 680, 19, '#e8e2d0', 25, 'center', 600);
+  wrap('FORECAST every play: exact damage, block and light before you commit. Every card lights its lane, darkens the others — snuffed spirits return as Echoes.',
+    640, 286, 720, 18, '#e8e2d0', 24, 'center', 600);
   // volume strip
-  const vol = [['720', 'cards in the catalogue', '6 suits × 20 roles × 6 tiers'],
-    ['24', 'duelists', '12 campaign nodes · 3 bosses'],
-    ['48', 'relics', 'each bends one rule'],
-    ['36', 'oath contracts', 'one objective every duel']];
+  const vol = [['1,080', 'cards in the catalogue', '6 suits × 30 roles × 6 tiers'],
+    ['3 ACTS', '24 campaign nodes', 'duels · elites · bosses · events'],
+    ['60', 'story events', 'Rest · Shop · 48 relics · 36 oaths'],
+    ['ASC 10', 'ascension ladder', '10 difficulty levels to climb']];
   vol.forEach(([big, label, sub], i) => {
     const x = 272 + i * 188;
     rr(x, 330, 176, 96, 12); ctx.fillStyle = '#171c33'; ctx.fill();
@@ -1255,112 +1703,112 @@ function drawTitle() {
     wrap(sub, x + 88, 410, 164, 11, '#8d97bb', 13, 'center', 500);
   });
   const modes = [
-    ['▶  CAMPAIGN — 12 duels (Enter)', () => { newRun('campaign', 20261218); startDuel(CAMPAIGN_NODES[0]); }],
+    ['▶  CAMPAIGN 3 ACTS (Enter)', () => { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; enterNode(0); }],
     ['DRAFT GAUNTLET (G)', () => startGauntletDraft()],
     ['ENDLESS NIGHT (N)', () => { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 11)); }],
     ['PUZZLE DUELS ×12 (P)', () => { G.screen = 'puzzles'; }],
     ['DAILY SEED (D)', () => { const d = new Date(); const seed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); newRun('daily', seed); startDuel(seed % 12); }],
     ['MAP + COLLECTION (C)', () => { G.screen = 'campaign'; }],
+    ['CODEX (K)', () => { G.prevScreen = 'title'; G.screen = 'codex'; }],
+    ['DECK VIEWER (V)', () => { G.prevScreen = 'title'; G.screen = 'deck'; }],
   ];
   modes.forEach(([label, fn], i) => {
     const col = i % 3, row = Math.floor(i / 3);
-    button(292 + col * 238, 446 + row * 52, 228, 42, label.replace('▶  ', ''), fn, i === 0 ? '#ffd76b' : '#8d97bb', 13.5);
+    button(292 + col * 238, 440 + row * 46, 228, 38, label.replace('▶  ', ''), fn, i === 0 ? '#ffd76b' : '#8d97bb', 13);
   });
-  txt('Keys 1–7 select a card · Q/W/E play into West/Heart/East lane · Space end turn · H help · M mute',
-    640, 572, 14, '#b9c2e0', 'center', 600);
+  txt(`Keys 1–7 select · Q/W/E play · ←/→ forecast lane · Space end turn · K codex · V deck · Ascension ${G.ascension}/10 (change on map)`,
+    640, 592, 13, '#b9c2e0', 'center', 600);
   // suit legend
   SUITS.forEach((s, i) => {
     const x = 352 + i * 116;
-    suitIcon(s, x, 606, 13);
-    txt(s.name, x, 630, 13, s.color, 'center', 800);
+    suitIcon(s, x, 620, 12);
+    txt(s.name, x, 642, 13, s.color, 'center', 800);
   });
   txt('Ember burns · Tide frosts · Thorn poisons · Gale draws · Stone wards · Moon weakens',
-    640, 658, 13, '#8d97bb', 'center', 500);
-  txt('Opponent hand shown as backs with count · intent spirits face-up with HP/ATK · both life totals always visible',
-    640, 686, 13, '#6b7595', 'center', 500);
+    640, 666, 13, '#8d97bb', 'center', 500);
+  txt('Opponent hand as backs with count · intent spirits face-up HP/ATK · both life totals always visible',
+    640, 690, 12.5, '#6b7595', 'center', 500);
 }
 
-// ---------- campaign map + collection ----------
+// ---------- campaign map (3 acts, 24 nodes) + collection ----------
 function drawCampaign() {
-  txt('CAMPAIGN — THE LONG NIGHT ROAD', 40, 44, 30, '#ffd76b', 'left', 900);
-  txt(`${G.campaignDone}/12 duels won · deck ${G.deck.length || 20} cards · relics ${G.relics.length}/48 · life ${G.playerHp}/${G.playerMaxHp}`,
-    40, 76, 15, '#b9c2e0', 'left', 600);
-  panel(32, 96, 700, 560);
-  // winding path of 12 nodes
-  const pos = CAMPAIGN_NODES.map((_, i) => {
-    const col = i % 4, row = Math.floor(i / 4);
-    const x = row % 2 === 0 ? 140 + col * 160 : 620 - col * 160;
-    return [x, 178 + row * 162];
-  });
-  ctx.strokeStyle = '#4a5578'; ctx.lineWidth = 3; ctx.setLineDash([8, 8]);
-  // Draw segment by segment, leaving a gap in vertical drops where the
-  // upper node's name/life labels sit, so no dash strikes through them.
-  for (let i = 1; i < pos.length; i++) {
-    const [x1, y1] = pos[i - 1], [x2, y2] = pos[i];
-    ctx.beginPath();
-    if (x1 === x2) {
-      ctx.moveTo(x1, y1); ctx.lineTo(x1, y1 + 50);
-      ctx.moveTo(x1, y1 + 92); ctx.lineTo(x2, y2);
-    } else { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); }
-    ctx.stroke();
+  txt('CAMPAIGN — THE LONG NIGHT ROAD', 40, 40, 29, '#ffd76b', 'left', 900);
+  txt(`3 ACTS · 24 NODES · ${G.campaignDone}/24 cleared · deck ${G.deck.length || 22} cards · relics ${G.relics.length}/48 · life ${G.playerHp}/${G.playerMaxHp} · ${G.gold} gold`,
+    40, 70, 15, '#b9c2e0', 'left', 600);
+  panel(32, 86, 820, 574);
+  const typeIcon = { duel: '⚔', elite: '★', boss: '♛', event: '?', rest: '☾', shop: '◆' };
+  const typeLabel = { duel: 'Duel', elite: 'ELITE', boss: 'BOSS', event: 'Event', rest: 'Rest', shop: 'Shop' };
+  for (let act = 0; act < 3; act++) {
+    const colX = 58 + act * 272;
+    txt(ACT_NAMES[act], colX + 118, 112, 14.5, ['#ffb347', '#3cb6ff', '#c99aff'][act], 'center', 900);
+    // vertical path
+    ctx.strokeStyle = '#4a5578'; ctx.lineWidth = 3; ctx.setLineDash([7, 7]);
+    ctx.beginPath(); ctx.moveTo(colX + 34, 140); ctx.lineTo(colX + 34, 140 + 7 * 64); ctx.stroke();
+    ctx.setLineDash([]);
+    for (let r = 0; r < 8; r++) {
+      const i = act * 8 + r, node = MAP_NODES[i];
+      const x = colX + 34, y = 140 + r * 64;
+      const done = i < G.campaignDone, current = i === G.campaignDone;
+      const combat = node.foe != null;
+      const d = combat ? DUELISTS[node.foe] : null;
+      ctx.beginPath(); ctx.arc(x, y, node.type === 'boss' ? 25 : 21, 0, 7);
+      ctx.fillStyle = done ? '#2c4d2c' : current ? '#4d3a05' : '#171c33'; ctx.fill();
+      ctx.strokeStyle = node.type === 'boss' ? '#e05252' : node.type === 'elite' ? '#ffb347'
+        : current ? '#ffd76b' : combat ? '#4a5578' : '#5fd35f';
+      ctx.lineWidth = current ? 3.5 : 2; ctx.stroke();
+      txt(done ? '✓' : typeIcon[node.type], x, y + 1, 18, '#fff6dd', 'center', 900);
+      txt(`${i + 1}. ${typeLabel[node.type]}`, x + 34, y - 9, 13.5,
+        node.type === 'boss' ? '#ff9a8a' : current ? '#ffd76b' : '#f2ead8', 'left', 800);
+      const sub = combat ? `${d.name} · ${Math.round(d.baseHp * ACT_SCALE[act] * (node.type === 'elite' ? 1.2 : 1) * (1 + G.ascension * 0.06))} LIFE`
+        : node.type === 'event' ? '60 story events' : node.type === 'rest' ? 'heal · upgrade + · cleanse' : 'cards · relics · services';
+      txt(sub.length > 30 ? sub.slice(0, 29) + '…' : sub, x + 34, y + 11, 11, '#8d97bb', 'left', 600);
+      hit(colX, y - 28, 252, 56, () => {
+        if (!G.deck.length) { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; }
+        enterNode(i);
+      }, `node ${i}`);
+    }
   }
-  ctx.setLineDash([]);
-  CAMPAIGN_NODES.forEach((dIdx, i) => {
-    const [x, y] = pos[i], d = DUELISTS[dIdx];
-    const done = i < G.campaignDone, current = i === G.campaignDone;
-    lantern(x, y - 34, d.boss ? 24 : 17, done ? 3 : current ? 2 : 0, d.suit.color);
-    ctx.beginPath(); ctx.arc(x, y + 22, d.boss ? 30 : 25, 0, 7);
-    ctx.fillStyle = done ? '#2c4d2c' : current ? '#4d3a05' : '#171c33'; ctx.fill();
-    ctx.strokeStyle = d.boss ? '#e05252' : current ? '#ffd76b' : '#4a5578';
-    ctx.lineWidth = current ? 3 : 2; ctx.stroke();
-    txt(done ? '✓' : String(i + 1), x, y + 22, 20, '#fff6dd', 'center', 900);
-    txt(d.name, x, y + 62, 13, d.boss ? '#ff9a8a' : '#f2ead8', 'center', 700);
-    txt(`${d.baseHp} LIFE${d.boss ? ' · BOSS' : ''}`, x, y + 80, 11, '#8d97bb', 'center', 700);
-    hit(x - 55, y - 62, 110, 150, () => {
-      if (!G.deck.length) newRun('campaign', 20261218);
-      G.mode = 'campaign'; G.node = i;
-      if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
-      startDuel(dIdx);
-    }, `node ${i}`);
+  txt('Click any node: ⚔ duel · ★ elite · ♛ boss · ? event · ☾ rest · ◆ shop. Bosses end each act (nodes 8, 16, 24).',
+    442, 642, 12.5, '#8d97bb', 'center', 500);
+  // right column: ascension + collection + duelists
+  panel(868, 86, 380, 118);
+  txt(`ASCENSION ${G.ascension} / 10`, 892, 112, 19, '#ffd76b', 'left', 900);
+  button(1086, 96, 44, 36, '−', () => { G.ascension = clamp(G.ascension - 1, 0, 10); }, '#8d97bb', 20);
+  button(1140, 96, 44, 36, '+', () => { G.ascension = clamp(G.ascension + 1, 0, 10); }, '#ffd76b', 20);
+  wrap(ASCENSIONS[G.ascension], 892, 146, 332, 12.5, '#b9c2e0', 16, 'left', 500);
+  txt('Applies to campaign duels. Keys [ ] also change it.', 892, 188, 11.5, '#6b7595', 'left', 500);
+  panel(868, 214, 380, 250);
+  txt('COLLECTION — 1,080 CARDS', 892, 238, 18, '#ffd76b', 'left', 800);
+  txt('6 suits × 30 roles × 6 tiers (Spark → Eternal) + upgraded (+) forms', 892, 260, 11.5, '#b9c2e0', 'left', 600);
+  SUITS.forEach((su, i) => {
+    const y = 276 + i * 18;
+    suitIcon(su, 904, y, 10);
+    txt(su.name, 922, y, 13, su.color, 'left', 800);
+    txt('180 cards', 992, y, 12, '#f2ead8', 'left', 600);
+    txt(su.flavor, 1062, y, 10.5, '#8d97bb', 'left', 500);
   });
-  txt('Click a node to duel. Bosses at nodes 7, 9 and 12. Win to draft a card; every other win grants a relic.',
-    382, 632, 13, '#8d97bb', 'center', 500);
-  // right column: collection volume + duelists + relics
-  panel(748, 96, 500, 252);
-  txt('COLLECTION — 720 CARDS', 772, 122, 19, '#ffd76b', 'left', 800);
-  txt('6 suits × 20 roles × 6 tiers (Spark → Eternal)', 772, 146, 13, '#b9c2e0', 'left', 600);
-  SUITS.forEach((s, i) => {
-    const y = 168 + i * 25;
-    suitIcon(s, 786, y, 11);
-    txt(s.name, 806, y, 14, s.color, 'left', 800);
-    txt('120 cards', 880, y, 13, '#f2ead8', 'left', 600);
-    txt(s.flavor, 958, y, 12, '#8d97bb', 'left', 500);
-  });
-  txt('20 roles: Striker·Guardian·Hexer·Mender·Swiftwing·Warden·Duelist·Sage·Pyre·Colossus', 772, 316, 12, '#9aa5c4', 'left', 600);
-  txt('Echo·Leech·Rally·Shatter·Kindler·Thornwall·Gust·Mirror·Oathkeeper·Lanternbearer', 772, 336, 12, '#ffd76b', 'left', 600);
-  panel(748, 360, 500, 196);
-  txt('ALL 24 DUELISTS', 772, 384, 19, '#ffd76b', 'left', 800);
+  txt('30 roles: Striker · Guardian · Hexer · Mender · Swiftwing', 892, 392, 11, '#9aa5c4', 'left', 600);
+  txt('Warden · Duelist · Sage · Pyre · Colossus · Echo · Leech', 892, 407, 11, '#9aa5c4', 'left', 600);
+  txt('Rally · Shatter · Kindler · Thornwall · Gust · Mirror', 892, 422, 11, '#ffd76b', 'left', 600);
+  txt('Oathkeeper · Bearer · Seer · Chainblade · Curse · Blessing', 892, 437, 11, '#a8e2ff', 'left', 600);
+  txt('Sacrifice · Alchemist · Timekeeper · Pilgrim · Storm · Grave', 892, 452, 11, '#a8e2ff', 'left', 600);
+  panel(868, 474, 380, 186);
+  txt('ALL 24 DUELISTS · 48 RELICS · 36 OATHS', 892, 496, 14.5, '#ffd76b', 'left', 800);
   DUELISTS.forEach((d, i) => {
     const col = i % 2, row = Math.floor(i / 2);
-    const x = 772 + col * 248, y = 408 + row * 12.2;
-    suitIcon(d.suit, x + 7, y, 6);
-    txt(`${i + 1}. ${d.name}${d.boss ? ' ★' : ''}`, x + 20, y, 11, i < 12 ? '#f2ead8' : '#9aa5c4', 'left', 600);
+    const x = 892 + col * 186, y = 518 + row * 11.5;
+    suitIcon(d.suit, x + 6, y, 5);
+    txt(`${d.name}${d.boss ? ' ★' : ''}`, x + 16, y, 10, '#c9d2ea', 'left', 600);
   });
-  panel(748, 568, 500, 88);
-  txt(`RELICS ${G.relics.length}/48 EARNED`, 772, 592, 16, '#c99aff', 'left', 800);
-  txt(G.relics.length ? G.relics.map(id => RELICS[id].name).join(' · ') : 'First Wick · Twin Flames · Ember Purse · Paper Shield · Moth Charm · Glass Lantern · Darkwood Frame · …',
-    772, 618, 12, '#b9c2e0', 'left', 500);
-  txt('Modes: Campaign · Draft (G) · Endless (N) · Puzzles (P) · Daily (D)',
-    772, 642, 12, '#8d97bb', 'left', 600);
-  button(40, 692, 240, 52, '← TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
-  button(300, 692, 300, 52, 'CONTINUE CAMPAIGN (Enter)', () => {
-    if (!G.deck.length) newRun('campaign', 20261218);
-    G.mode = 'campaign'; G.node = Math.min(G.campaignDone, 11);
-    if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
-    startDuel(CAMPAIGN_NODES[G.node]);
+  button(40, 692, 220, 52, '← TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
+  button(280, 692, 320, 52, `CONTINUE — NODE ${Math.min(G.campaignDone + 1, 24)}/24 (Enter)`, () => {
+    if (!G.deck.length) { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; }
+    enterNode(Math.min(G.campaignDone, 23));
   });
-  button(620, 692, 300, 52, 'PUZZLE DUELS (P)', () => { G.screen = 'puzzles'; }, '#8d97bb');
-  txt('Statuses: burn · poison · frost · ward · weak · vulnerable — energy, draw / discard / exhaust piles, block that expires.',
+  button(620, 692, 220, 52, 'CODEX (K)', () => { G.prevScreen = 'campaign'; G.screen = 'codex'; }, '#8d97bb');
+  button(860, 692, 220, 52, 'DECK (V)', () => { G.prevScreen = 'campaign'; G.screen = 'deck'; }, '#8d97bb');
+  button(1100, 692, 148, 52, 'PUZZLES (P)', () => { G.screen = 'puzzles'; }, '#8d97bb', 14);
+  txt('FORECAST in battle shows exact damage/block/light · CHAIN same-suit combos · SEER foresight · curses removed at Rest/Shop.',
     640, 772, 13, '#6b7595', 'center', 500);
 }
 
@@ -1377,7 +1825,7 @@ function drawEnd(won) {
   txt(`Life ${G.playerHp}/${G.playerMaxHp} · duels won ${G.stats.duelsWon} · cards played ${G.stats.played} · damage dealt ${G.stats.damage} · block gained ${G.stats.blocked}`,
     640, 270, 14, '#b9c2e0', 'center', 600);
   if (won && G.rewardCards.length) {
-    txt('DRAFT ONE CARD INTO YOUR DECK (click, or keys 1–4):', 640, 306, 16, '#ffe3ae', 'center', 800);
+    txt('DRAFT ONE CARD INTO YOUR DECK — last card is UPGRADED (+) (click, or keys 1–4):', 640, 306, 16, '#ffe3ae', 'center', 800);
     const cw = 168, ch = 232, gap = 22;
     const total = G.rewardCards.length * cw + (G.rewardCards.length - 1) * gap;
     G.rewardCards.forEach((id, i) => {
@@ -1392,7 +1840,7 @@ function drawEnd(won) {
         640, 592, 14, '#c99aff', 'center', 700);
     }
     button(390, 620, 240, 52, 'SKIP DRAFT', () => { claimReward(null); nextDuel(); }, '#8d97bb');
-    button(650, 620, 280, 52, G.mode === 'campaign' && G.node >= 11 ? 'FINISH CAMPAIGN →' : 'NEXT DUEL →',
+    button(650, 620, 280, 52, G.mode === 'campaign' && G.node >= 23 ? 'FINISH CAMPAIGN →' : G.mode === 'campaign' ? 'NEXT NODE →' : 'NEXT DUEL →',
       () => { claimReward(G.rewardCards[0]); nextDuel(); });
   } else if (won) {
     button(490, 420, 300, 56, 'NEXT DUEL →', () => nextDuel());
@@ -1408,6 +1856,132 @@ function drawEnd(won) {
     button(490, 478, 300, 52, 'TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
   }
   if (won) button(490, 692, 300, 48, 'CAMPAIGN MAP (C)', () => { G.screen = 'campaign'; }, '#8d97bb');
+}
+
+// ---------- event / rest / shop / codex / deck viewer ----------
+function nodeHeader(title, sub) {
+  txt(title, 640, 64, 34, '#ffd76b', 'center', 900);
+  txt(sub, 640, 102, 15, '#b9c2e0', 'center', 600);
+  txt(`ACT ${['I', 'II', 'III'][G.act - 1]} · NODE ${G.node + 1}/24 · life ${G.playerHp}/${G.playerMaxHp} · ${G.gold} gold · deck ${G.deck.length} · relics ${G.relics.length}/48`,
+    640, 128, 13.5, '#8d97bb', 'center', 700);
+}
+function drawEvent() {
+  const ev = G.event || EVENTS[0];
+  panel(240, 40, 800, 660, 'rgba(13,16,34,0.97)', '#c9a24d');
+  lantern(640, 118, 30, 3, '#c99aff');
+  txt('?  STORY EVENT', 640, 172, 15, '#c99aff', 'center', 900);
+  txt(ev.title, 640, 204, 27, '#fff6dd', 'center', 900);
+  wrap(ev.text, 640, 248, 700, 16, '#e8e2d0', 23, 'center', 500);
+  txt(`ACT ${['I', 'II', 'III'][G.act - 1]} · NODE ${G.node + 1}/24 · life ${G.playerHp}/${G.playerMaxHp} · ${G.gold} gold · deck ${G.deck.length} cards · 60 events in the road`,
+    640, 322, 13, '#8d97bb', 'center', 700);
+  ev.choices.forEach((c, i) => {
+    button(340, 356 + i * 78, 600, 62, `${i + 1}. ${c.label}`, () => {
+      applyEventChoice(c); G.eventsDone++; advanceNode();
+    }, i === 0 ? '#ffd76b' : '#8d97bb', 15);
+  });
+  if (G.lastEventResult) txt(`Last event: ${G.lastEventResult}`.slice(0, 110), 640, 612, 12.5, '#8affa8', 'center', 600);
+  button(490, 632, 300, 44, 'CAMPAIGN MAP (C)', () => { G.screen = 'campaign'; }, '#8d97bb', 14);
+}
+function drawRest() {
+  panel(240, 40, 800, 660, 'rgba(13,20,34,0.97)', '#5fd35f');
+  lantern(640, 118, 30, 2, '#5fd35f');
+  txt('☾  REST SITE', 640, 172, 15, '#5fd35f', 'center', 900);
+  txt('The lanterns dim. You may do ONE thing.', 640, 206, 26, '#fff6dd', 'center', 900);
+  const healAmt = Math.round(G.playerMaxHp * 0.3);
+  const curses = G.deck.filter(id => cardById(id).kind === 'curse').length;
+  const unupgraded = G.deck.filter(id => !isUpgraded(id)).length;
+  txt(`ACT ${['I', 'II', 'III'][G.act - 1]} · NODE ${G.node + 1}/24 · life ${G.playerHp}/${G.playerMaxHp} · deck ${G.deck.length} (${unupgraded} not upgraded, ${curses} curse${curses === 1 ? '' : 's'})`,
+    640, 244, 14, '#b9c2e0', 'center', 700);
+  const opts = [
+    [`1. Rest — heal ${healAmt} life (30% of max)`, () => { const a = healPlayer(healAmt); G.lastEventResult = `Rested: healed ${a} (now ${G.playerHp}/${G.playerMaxHp}).`; say(G.lastEventResult); advanceNode(); }],
+    ['2. Reforge — upgrade a random deck card to its (+) form', () => { const n = upgradeRandomCard(); G.lastEventResult = n ? `Upgraded ${n} at the rest site.` : `All cards upgraded — healed ${healPlayer(10)} instead.`; say(G.lastEventResult); advanceNode(); }],
+    [`3. Cleanse — remove a Curse card${curses ? '' : ' (none: heal 12 instead)'}`, () => { const n = removeCurseCard(); G.lastEventResult = n ? `Curse removed at rest: ${n}.` : `No curse — healed ${healPlayer(12)} instead.`; say(G.lastEventResult); advanceNode(); }],
+  ];
+  opts.forEach(([label, fn], i) => button(340, 300 + i * 86, 600, 68, label, fn, i === 0 ? '#ffd76b' : '#8d97bb', 16));
+  button(490, 592, 300, 48, 'CAMPAIGN MAP (C)', () => { G.screen = 'campaign'; }, '#8d97bb', 14);
+}
+function shopLabel(it) {
+  if (it.type === 'card') { const c = cardById(it.id); return `${c.name} (tier ${c.tier}, cost ${c.cost})`; }
+  if (it.type === 'upgraded') { const c = cardById(it.id); return `${c.name} UPGRADED (tier ${c.tier}, value ${c.value})`; }
+  if (it.type === 'relic') return 'Random relic (48 to collect)';
+  if (it.type === 'heal') return `Heal ${it.amt} life`;
+  if (it.type === 'upgrade') return 'Upgrade a random deck card (+)';
+  return 'Remove a Curse card from your deck';
+}
+function buyShopItem(it) {
+  if (it.sold || G.gold < it.price) { say(it.sold ? 'Already sold.' : `Not enough gold: need ${it.price}, have ${G.gold}.`); return false; }
+  G.gold -= it.price; it.sold = true;
+  let msg = '';
+  if (it.type === 'card' || it.type === 'upgraded') { G.deck.push(it.id); if (isUpgraded(it.id)) G.upgradesDone++; msg = `Bought ${cardById(it.id).name} for ${it.price} gold (deck ${G.deck.length}).`; }
+  else if (it.type === 'relic') msg = `Bought relic: ${gainRandomRelic()} for ${it.price} gold.`;
+  else if (it.type === 'heal') msg = `Healed ${healPlayer(it.amt)} for ${it.price} gold (now ${G.playerHp}/${G.playerMaxHp}).`;
+  else if (it.type === 'upgrade') { const n = upgradeRandomCard(); msg = n ? `Upgraded ${n} for ${it.price} gold.` : `Nothing to upgrade — healed ${healPlayer(10)} instead.`; }
+  else { const n = removeCurseCard(); msg = n ? `Curse removed: ${n}, for ${it.price} gold.` : `No curse in deck — healed ${healPlayer(10)} instead.`; }
+  G.lastEventResult = msg; logLine(msg); say(msg);
+  return true;
+}
+function drawShop() {
+  nodeHeader('◆  LANTERN SHOP', 'Cards, relics and services. Gold comes from victories and events.');
+  G.shopItems.forEach((it, i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = 150 + col * 510, y = 170 + row * 128;
+    panel(x, y, 470, 108, it.sold ? 'rgba(20,24,40,0.9)' : 'rgba(16,20,38,0.95)', it.sold ? '#3a4260' : '#c9a24d');
+    txt(`${i + 1}. ${shopLabel(it)}`, x + 24, y + 30, 16, it.sold ? '#6b7595' : '#fff6dd', 'left', 800);
+    txt(it.sold ? 'SOLD' : `${it.price} gold${G.gold < it.price ? ' — not enough gold' : ''}`,
+      x + 24, y + 58, 14, it.sold ? '#6b7595' : '#ffd76b', 'left', 800);
+    if (!it.sold) button(x + 300, y + 62, 146, 36, `BUY ${it.price}g`, () => buyShopItem(it), '#ffd76b', 14);
+  });
+  if (G.lastEventResult) txt(G.lastEventResult.slice(0, 115), 640, 576, 13, '#8affa8', 'center', 600);
+  button(400, 612, 220, 52, 'LEAVE SHOP →', () => advanceNode());
+  button(660, 612, 220, 52, 'MAP (C)', () => { G.screen = 'campaign'; }, '#8d97bb');
+}
+const CODEX = [
+  ['FORECAST', 'Select/hover a card: every lane bar shows the EXACT damage, block, heal, draw, light change and ember after — including snuff + Echo and overflow. ←/→ picks the forecast lane, Q/W/E plays.'],
+  ['Light / Dark', 'Playing a card lights its lane (+1, max 3) and darkens the others (−1). Damage gains +lane light. Block from a lane that was DARK is halved; intent spirits in dark lanes hit +2.'],
+  ['Echo', 'Snuff an intent spirit and it returns to your hand as an Echo card dealing value + twice lane light.'],
+  ['Oath', 'Each duel deals 1 of 36 Oath contracts. Keep it for +10 life on victory.'],
+  ['CHAIN', 'Chainblade/Stormcaller gain +3 per consecutive same-suit card played before them this turn. The counter sits in your strip.'],
+  ['SEER / Foresight', 'Seer cards draw, block, and bank FORESIGHT: your next damaging card deals +that much. Forecast includes it.'],
+  ['Curse', 'Cursebrand cards hit hard but cost life and exhaust. Events may add curses to your deck — remove them at Rest/Shop.'],
+  ['Blessing / Sacrifice', 'Blessing heals + block + ward. Sacrifice trades life for a huge strike and +1 ember.'],
+  ['Upgraded (+)', 'Upgraded cards keep their cost, gain +50% value (+2). Earn them from draft rewards, Rest, Shop and events. Gold border, name ends in +.'],
+  ['Acts / Ascension', 'Campaign = 3 acts, 24 nodes (duel/elite/boss + Event/Rest/Shop). Ascension 0–10 raises foe life/ATK/hand and dims your start.'],
+  ['Statuses', 'Burn/poison tick on the duelist; frost/weak soften intent ATK; vulnerable = +50% damage taken; ward negates a whole hit.'],
+  ['Piles & ember', '3 ember per turn. Draw 5; played cards discard, exhaust cards leave the duel. Block expires each turn.'],
+];
+function drawCodex() {
+  panel(140, 36, 1000, 728, 'rgba(13,16,34,0.97)', '#c9a24d');
+  txt('CODEX — KEYWORDS & SYSTEMS', 640, 74, 30, '#ffd76b', 'center', 900);
+  txt('1,080 cards · 30 roles · 3 acts / 24 nodes · 60 events · Ascension 0–10 · 48 relics · 36 oaths', 640, 106, 14, '#b9c2e0', 'center', 700);
+  CODEX.forEach(([head, body], i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = 180 + col * 500, y = 146 + row * 88;
+    txt(head, x, y, 16, '#ffb347', 'left', 900);
+    wrap(body, x, y + 24, 460, 13, '#e8e2d0', 17, 'left', 500);
+  });
+  button(490, 692, 300, 48, 'CLOSE (Esc)', () => { G.screen = G.prevScreen || 'title'; }, '#8d97bb');
+}
+function drawDeck() {
+  panel(140, 36, 1000, 728, 'rgba(13,16,34,0.97)', '#8d97bb');
+  const deck = G.deck.length ? G.deck : starterDeck();
+  const upg = deck.filter(id => isUpgraded(id)).length;
+  const curses = deck.filter(id => cardById(id).kind === 'curse').length;
+  txt(`DECK VIEWER — ${deck.length} CARDS`, 640, 74, 30, '#ffd76b', 'center', 900);
+  txt(`${upg} upgraded (+) · ${curses} curse${curses === 1 ? '' : 's'} · ` +
+    SUITS.map(su => `${su.name} ${deck.filter(id => cardById(id).suit === su).length}`).join(' · '),
+    640, 106, 14, '#b9c2e0', 'center', 700);
+  const sorted = [...deck].sort((a, b) => cardById(a).suit.name.localeCompare(cardById(b).suit.name)
+    || cardCost(cardById(a)) - cardCost(cardById(b)) || cardById(a).name.localeCompare(cardById(b).name));
+  const perCol = Math.ceil(sorted.length / 2);
+  sorted.forEach((id, i) => {
+    const c = cardById(id);
+    const col = Math.floor(i / perCol), row = i % perCol;
+    const x = 190 + col * 500, y = 146 + row * Math.min(30, 500 / Math.max(1, perCol));
+    suitIcon(c.suit, x + 10, y, 8);
+    txt(`${c.name}`, x + 28, y, 13.5, c.upgraded ? '#ffd76b' : c.kind === 'curse' ? '#c99aff' : '#f2ead8', 'left', 700);
+    txt(`cost ${cardCost(c)} · value ${c.value} · ${c.role.noun}`, x + 430, y, 11.5, '#8d97bb', 'right', 600);
+  });
+  button(490, 692, 300, 48, 'CLOSE (Esc)', () => { G.screen = G.prevScreen || 'title'; }, '#8d97bb');
 }
 
 // ---------- draft gauntlet ----------
@@ -1472,10 +2046,10 @@ function drawHelp() {
     ['Opponent hand', 'Shown as card backs with a count. They play refills into empty lanes each turn, then draw 2.'],
     ['Energy & piles', '3 ember per turn. Draw 5, discard what you play, exhaust removes Pyre/Colossus cards. Block expires.'],
     ['Statuses', 'Burn/poison tick on the duelist, frost/weak soften intent ATK, vulnerable +50% damage, ward negates a hit.'],
-    ['Controls', '1–7 select card · Q/W/E play into West/Heart/East · Space end turn · C map/collection · M mute · R retry.'],
-    ['Modes', 'Campaign 12 duels + draft/relic rewards · Draft Gauntlet · Endless Night · 12 Puzzle Duels · Daily seed.'],
+    ['Controls', '1–7 select · Q/W/E play · ←/→ forecast lane · Space end turn · C map · K codex · V deck · M mute. FORECAST bars are exact.'],
+    ['Modes', 'Campaign 3 acts/24 nodes (Event/Rest/Shop between duels) · Draft Gauntlet · Endless · 12 Puzzles · Daily. Ascension 0–10 on the map.'],
     ['Echoes & Oaths', 'Snuffed spirits return to your hand as Echo cards. Each duel deals 1 of 36 Oath contracts; keep it for +10 life.'],
-    ['Content', '720 cards (6 suits × 20 roles × 6 tiers) · 24 duelists · 48 relics · 36 oaths. All art/sound synthesized in code.'],
+    ['Content', '1,080 cards (6×30×6) + upgraded (+) forms · 60 events · 24 duelists · 48 relics · 36 oaths. K codex, V deck viewer.'],
   ];
   lines.forEach(([head, body], i) => {
     const y = 154 + i * 45;
@@ -1487,12 +2061,16 @@ function drawHelp() {
 
 // ---------- deterministic screenshot presets (?shot=) ----------
 function presetBattle() {
+  const keepAsc = G.ascension;
   newRun('campaign', 20261218);
-  G.node = 2; G.campaignDone = 2;
+  G.ascension = 2; G.gold = 145;
+  G.node = 5; G.campaignDone = 5; G.act = 1;
   G.relics = [0, 5, 7, 13];
   G.playerMaxHp = 78; G.playerHp = 57;
-  G.deck = starterDeck().concat([randomCardId(2, 3), randomCardId(2, 3), randomCardId(3, 3), randomCardId(1, 2)]);
-  startDuel(CAMPAIGN_NODES[2]);
+  G.deck = starterDeck().concat([randomCardId(2, 3), randomCardId(3, 3) + UPG,
+    720 + 2 * 60 + 2 * 6 + 0, randomCardId(1, 2)]); // incl. an upgraded (+) and a Cursebrand
+  startDuel(MAP_NODES[5].foe, { act: 1, nodeType: 'duel' });
+  G.node = 5; G.campaignDone = 5;
   // Compose a readable mid-battle: turn 3, one lane blazing, one dark.
   G.turn = 3; G.energy = 2; G.maxEnergy = 3; G.block = 9;
   G.light = [3, 1, 0];
@@ -1506,19 +2084,20 @@ function presetBattle() {
   ];
   G.oath = OATHS[2]; G.snuffed = 2; G.echoesClaimed = 1; G.oathProgress = 2; G.oathDone = false;
   G.hand = [
-    360 + 2 * 60 + 1,     // Thorn Echo Spirit tier 2 — claimed from a snuffed spirit
-    0 * 60 + 0 * 6 + 2,  // Ember Striker tier 3, cost 2
-    4 * 60 + 1 * 6 + 1,  // Stone Guardian tier 2, cost 1
-    2 * 60 + 2 * 6 + 2,  // Thorn Hexer tier 3
-    3 * 60 + 4 * 6 + 1,  // Gale Swiftwing tier 2
-    5 * 60 + 6 * 6 + 2,  // Moon Duelist tier 3
-    1 * 60 + 3 * 6 + 1,  // Tide Mender tier 2
+    360 + 2 * 60 + 1,          // Thorn Echo Spirit tier 2 — claimed from a snuffed spirit
+    720 + 3 * 60 + 1 * 6 + 2,  // Gale Chainblade tier 3 — selected, CHAIN x2 live
+    4 * 60 + 1 * 6 + 1,        // Stone Guardian tier 2, cost 1
+    720 + 5 * 60 + 0 * 6 + 2,  // Moon Seer tier 3 (FORESIGHT)
+    0 * 60 + 0 * 6 + 2,        // Ember Striker tier 3, cost 2
+    720 + 1 * 60 + 3 * 6 + 1 + UPG, // Tide Blessing tier 2, UPGRADED (+)
+    2 * 60 + 2 * 6 + 2,        // Thorn Hexer tier 3
   ];
+  G.chainSuit = 'gale'; G.chainCount = 2; G.foresight = 0; G.forecastLane = 0;
   G.drawPile = G.deck.slice(0, 11); G.discard = G.deck.slice(11, 16); G.exhausted = [G.deck[16]];
   G.lanesPlayed = [[0 * 60 + 0 * 6 + 0], [3 * 60 + 4 * 6 + 0, 5 * 60 + 7 * 6 + 0], []];
   G.sel = 1;
-  G.log = ['Echo claimed: Bramble Echo Spirit joins your hand.',
-    'Burn will deal 3 to Old Briar at end of turn.'];
+  G.log = ['FORECAST: Chainblade into West = 19 DMG, snuff + Echo.',
+    'Echo claimed: Bramble Echo Spirit joins your hand.'];
   G.screen = 'battle'; G.msgT = 0;
 }
 function applyShot(shot) {
@@ -1526,17 +2105,22 @@ function applyShot(shot) {
   else if (shot === 'battle') { presetBattle(); }
   else if (shot === 'campaign') {
     presetBattle();
-    G.campaignDone = 5; G.node = 5; G.playerHp = 64; G.playerMaxHp = 78;
+    G.campaignDone = 9; G.node = 9; G.act = 2; G.ascension = 3;
+    G.playerHp = 64; G.playerMaxHp = 78;
     G.screen = 'campaign';
   } else if (shot === 'victory') {
     presetBattle();
     G.foeHp = 0; G.stats = { played: 14, damage: 63, blocked: 28, duelsWon: 3 };
-    G.rewardCards = [0 * 60 + 9 * 6 + 3, 1 * 60 + 5 * 6 + 3, 5 * 60 + 8 * 6 + 2];
+    G.rewardCards = [0 * 60 + 9 * 6 + 3, 1 * 60 + 5 * 6 + 3, 720 + 5 * 60 + 8 * 6 + 2 + UPG];
     G.rewardRelic = RELICS[5];
     G.screen = 'victory';
   } else if (shot === 'defeat') {
     presetBattle(); G.playerHp = 0; G.screen = 'defeat';
-  }
+  } else if (shot === 'event') { presetBattle(); enterNode(1); }
+  else if (shot === 'rest') { presetBattle(); enterNode(4); }
+  else if (shot === 'shop') { presetBattle(); G.gold = 220; enterNode(6); }
+  else if (shot === 'codex') { presetBattle(); G.prevScreen = 'battle'; G.screen = 'codex'; }
+  else if (shot === 'deck') { presetBattle(); G.prevScreen = 'battle'; G.screen = 'deck'; }
 }
 
 // ---------- input ----------
@@ -1551,6 +2135,9 @@ canvas.addEventListener('mousemove', e => {
     if (x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h && hb.label.startsWith('hand ')) {
       G.hover = Number(hb.label.slice(5));
     }
+    if (G.screen === 'battle' && x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h && hb.label.startsWith('lane ')) {
+      G.forecastLane = Number(hb.label.slice(5));
+    }
   }
 });
 canvas.addEventListener('click', e => {
@@ -1559,19 +2146,21 @@ canvas.addEventListener('click', e => {
     const hb = hitboxes[i];
     if (x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h) { hb.fn(); return; }
   }
-  if (G.screen === 'title') { newRun('campaign', 20261218); startDuel(CAMPAIGN_NODES[0]); }
+  if (G.screen === 'title') { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; enterNode(0); }
 });
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === ' ') e.preventDefault();
   if (k === 'm') { muted = !muted; say(muted ? 'Sound off.' : 'Sound on.'); return; }
   if (G.screen === 'title') {
-    if (k === 'enter') { newRun('campaign', 20261218); startDuel(CAMPAIGN_NODES[0]); }
+    if (k === 'enter') { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; enterNode(0); }
     else if (k === 'g') startGauntletDraft();
-    else if (k === 'n') { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 11)); }
+    else if (k === 'n') { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 23)); }
     else if (k === 'p') G.screen = 'puzzles';
-    else if (k === 'd') { const d = new Date(); const seed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); newRun('daily', seed); startDuel(seed % 12); }
+    else if (k === 'd') { const d = new Date(); const seed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); newRun('daily', seed); startDuel(seed % 24); }
     else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'k') { G.prevScreen = 'title'; G.screen = 'codex'; }
+    else if (k === 'v') { G.prevScreen = 'title'; G.screen = 'deck'; }
     else if (k === 'h') G.screen = 'help';
     return;
   }
@@ -1586,11 +2175,15 @@ addEventListener('keydown', e => {
     } else if (k === 'q' || k === 'w' || k === 'e') {
       if (G.sel >= 0) playCard(G.sel, 'qwe'.indexOf(k));
       else say('Select a card first (keys 1–7 or click).');
-    } else if (k === ' ' || k === 'enter') endTurn();
+    } else if (k === 'arrowleft') { G.forecastLane = (G.forecastLane + 2) % 3; e.preventDefault(); }
+    else if (k === 'arrowright') { G.forecastLane = (G.forecastLane + 1) % 3; e.preventDefault(); }
+    else if (k === ' ' || k === 'enter') endTurn();
     else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'k') { G.prevScreen = 'battle'; G.screen = 'codex'; }
+    else if (k === 'v') { G.prevScreen = 'battle'; G.screen = 'deck'; }
     else if (k === 'h') G.screen = 'help';
     else if (k === 'escape') G.screen = 'title';
-    else if (k === 'r') { G.playerHp = G.playerMaxHp; startDuel(G.foe.idx); }
+    else if (k === 'r') { G.playerHp = G.playerMaxHp; startDuel(G.foe.idx, G.currentDuelOpts || {}); }
     return;
   }
   if (G.screen === 'victory') {
@@ -1605,7 +2198,7 @@ addEventListener('keydown', e => {
   if (G.screen === 'defeat') {
     if (k === 'r' || k === 'enter') {
       G.playerHp = G.playerMaxHp;
-      if (G.mode === 'puzzle') startPuzzle(G.puzzleIdx); else startDuel(G.foe.idx);
+      if (G.mode === 'puzzle') startPuzzle(G.puzzleIdx); else startDuel(G.foe.idx, G.currentDuelOpts || {});
     } else if (k === 'c') G.screen = 'campaign';
     else if (k === 'escape') G.screen = 'title';
     return;
@@ -1619,13 +2212,39 @@ addEventListener('keydown', e => {
     if (k === 'escape') G.screen = 'title';
     else if (k === 'p') G.screen = 'puzzles';
     else if (k === 'g') startGauntletDraft();
-    else if (k === 'n') { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 11)); }
+    else if (k === 'n') { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 23)); }
+    else if (k === 'k') { G.prevScreen = 'campaign'; G.screen = 'codex'; }
+    else if (k === 'v') { G.prevScreen = 'campaign'; G.screen = 'deck'; }
+    else if (k === '[') G.ascension = clamp(G.ascension - 1, 0, 10);
+    else if (k === ']') G.ascension = clamp(G.ascension + 1, 0, 10);
     else if (k === 'enter') {
-      if (!G.deck.length) newRun('campaign', 20261218);
-      G.mode = 'campaign'; G.node = Math.min(G.campaignDone, 11);
-      if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
-      startDuel(CAMPAIGN_NODES[G.node]);
+      if (!G.deck.length) { const a = G.ascension; newRun('campaign', 20261218); G.ascension = a; }
+      enterNode(Math.min(G.campaignDone, 23));
     }
+    return;
+  }
+  if (G.screen === 'event') {
+    if (k >= '1' && k <= '3') { const c = (G.event || EVENTS[0]).choices[Number(k) - 1]; if (c) { applyEventChoice(c); G.eventsDone++; advanceNode(); } }
+    else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'k') { G.prevScreen = 'event'; G.screen = 'codex'; }
+    else if (k === 'v') { G.prevScreen = 'event'; G.screen = 'deck'; }
+    return;
+  }
+  if (G.screen === 'rest') {
+    if (k === '1') { const a = healPlayer(Math.round(G.playerMaxHp * 0.3)); G.lastEventResult = `Rested: healed ${a}.`; say(G.lastEventResult); advanceNode(); }
+    else if (k === '2') { const n = upgradeRandomCard(); G.lastEventResult = n ? `Upgraded ${n} at the rest site.` : `All upgraded — healed ${healPlayer(10)}.`; say(G.lastEventResult); advanceNode(); }
+    else if (k === '3') { const n = removeCurseCard(); G.lastEventResult = n ? `Curse removed at rest: ${n}.` : `No curse — healed ${healPlayer(12)}.`; say(G.lastEventResult); advanceNode(); }
+    else if (k === 'c') G.screen = 'campaign';
+    return;
+  }
+  if (G.screen === 'shop') {
+    if (k >= '1' && k <= '6') { const it = G.shopItems[Number(k) - 1]; if (it) buyShopItem(it); }
+    else if (k === 'enter' || k === 'escape') advanceNode();
+    else if (k === 'c') G.screen = 'campaign';
+    return;
+  }
+  if (G.screen === 'codex' || G.screen === 'deck') {
+    if (k === 'escape' || k === 'k' || k === 'v') G.screen = G.prevScreen || 'title';
     return;
   }
   if (G.screen === 'puzzles' || G.screen === 'help') {
@@ -1657,6 +2276,11 @@ function frame(now) {
   else if (G.screen === 'defeat') drawEnd(false);
   else if (G.screen === 'draft') drawDraft();
   else if (G.screen === 'puzzles') drawPuzzles();
+  else if (G.screen === 'event') drawEvent();
+  else if (G.screen === 'rest') drawRest();
+  else if (G.screen === 'shop') drawShop();
+  else if (G.screen === 'codex') drawCodex();
+  else if (G.screen === 'deck') drawDeck();
   else if (G.screen === 'help') { if (G.foe) drawBattle(); drawHelp(); }
   // floating combat text
   for (const f of G.floaters) {
@@ -1693,7 +2317,21 @@ window.__card = () => ({
   campaignNodes: CAMPAIGN_NODES.length, campaignDone: G.campaignDone, node: G.node,
   puzzles: PUZZLES.length, deck: G.deck.length,
   drawPile: G.drawPile.length, discard: G.discard.length, exhausted: G.exhausted.length,
-  rewardCards: G.rewardCards.length, oaths: OATHS.length, oath: G.oath ? G.oath.text : null,
+  rewardCards: G.rewardCards.length, rewardIds: [...G.rewardCards],
+  oaths: OATHS.length, oath: G.oath ? G.oath.text : null,
   oathProgress: G.oathProgress, oathDone: G.oathDone, echoesClaimed: G.echoesClaimed, snuffed: G.snuffed,
+  acts: 3, events: EVENTS.length, ascension: G.ascension, gold: G.gold,
+  act: G.act, nodeType: G.nodeType, elite: G.elite, foeLabel: G.foeLabel,
+  forecastLane: G.forecastLane, chainSuit: G.chainSuit, chainCount: G.chainCount,
+  foresight: G.foresight, deckIds: [...G.deck],
+  upgradedInDeck: G.deck.filter(id => isUpgraded(id)).length,
+  cursesInDeck: G.deck.filter(id => cardById(id).kind === 'curse').length,
+  upgradesDone: G.upgradesDone, eventsDone: G.eventsDone,
+  eventTitle: G.event ? G.event.title : null,
+  eventChoices: G.event ? G.event.choices.map(c => c.label) : [],
+  lastEventResult: G.lastEventResult,
+  shopItems: G.shopItems.map(it => ({ type: it.type, price: it.price, sold: it.sold })),
+  forecast: [0, 1, 2].map(l => { const i = G.sel >= 0 ? G.sel : G.hover; return i >= 0 ? forecastFor(i, l) : null; }),
+  handCards: G.hand.map(id => { const c = cardById(id); return { id, name: c.name, kind: c.kind, value: c.value, cost: cardCost(c), upgraded: !!c.upgraded }; }),
 });
 requestAnimationFrame(frame);
