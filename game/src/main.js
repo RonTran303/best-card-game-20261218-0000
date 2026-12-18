@@ -1,0 +1,1496 @@
+// LANTERNFALL DUELS — a card battler of light and dark lanes.
+// Hook: every card you play lights its lane and darkens the others.
+// Three lantern lanes hold light 0-3. Damage dealt from a lane gains +light,
+// block gained in a dark (light 0) lane is halved, and intent spirits in dark
+// lanes hit harder — so every play is also a lighting decision: strike from
+// the light, guard the dark.
+//
+// Content, all generated in code (no assets, no network):
+//   360-card catalogue = 6 suits x 10 roles x 6 tiers
+//   24 duelists (12 campaign nodes incl. 3 bosses, plus 12 variants)
+//   48 relics, 12 puzzle duels, 5 modes (Campaign, Draft Gauntlet,
+//   Endless Night, Puzzle Duels, Daily seed)
+// Controls: 1-7 select a card, Q/W/E play it into a lane, Space end turn,
+// mouse clicks everywhere, C campaign/collection, H help, M mute, R restart.
+// Sound is synthesized with WebAudio. Portraits are abstract lantern spirits.
+
+const W = 1280, H = 800;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+let viewScale = 1, viewOx = 0, viewOy = 0, dpr = 1;
+function resize() {
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.floor(innerWidth * dpr);
+  canvas.height = Math.floor(innerHeight * dpr);
+  viewScale = Math.min(innerWidth / W, innerHeight / H);
+  viewOx = (innerWidth - W * viewScale) / 2;
+  viewOy = (innerHeight - H * viewScale) / 2;
+}
+addEventListener('resize', resize); resize();
+
+// ---------- deterministic RNG ----------
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rng = mulberry(20261218);
+const ri = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
+const pick = arr => arr[Math.floor(rng() * arr.length)];
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// ---------- suits, roles, tiers: the 360-card catalogue ----------
+const SUITS = [
+  { id: 'ember', name: 'Ember', color: '#ff7a3c', dark: '#7a2d10', glow: '#ffc46b',
+    adj: ['Ember', 'Cinder', 'Ashen', 'Blaze', 'Kindled', 'Searing'],
+    flavor: 'Burn: foe takes damage each turn.' },
+  { id: 'tide', name: 'Tide', color: '#3cb6ff', dark: '#0f3d5c', glow: '#a8e2ff',
+    adj: ['Tide', 'Brine', 'Foaming', 'Undertow', 'Lagoon', 'Deepwater'],
+    flavor: 'Frost: intent spirits strike softer.' },
+  { id: 'thorn', name: 'Thorn', color: '#5fd35f', dark: '#1e4d1e', glow: '#c2f2a8',
+    adj: ['Thorn', 'Bramble', 'Mossy', 'Wildwood', 'Briar', 'Verdant'],
+    flavor: 'Poison: damage that ignores block.' },
+  { id: 'gale', name: 'Gale', color: '#c9d6ff', dark: '#3a4470', glow: '#ffffff',
+    adj: ['Gale', 'Zephyr', 'Squall', 'Highwind', 'Cyclone', 'Whistling'],
+    flavor: 'Swift: draw cards, strike twice.' },
+  { id: 'stone', name: 'Stone', color: '#e0b36a', dark: '#5c431c', glow: '#ffe3ae',
+    adj: ['Stone', 'Granite', 'Bastion', 'Onyx', 'Quarry', 'Ironbound'],
+    flavor: 'Ward: negate the next hit entirely.' },
+  { id: 'moon', name: 'Moon', color: '#c99aff', dark: '#442a66', glow: '#ecd9ff',
+    adj: ['Moon', 'Umbral', 'Eclipse', 'Starlit', 'Nocturne', 'Pale'],
+    flavor: 'Weak and vulnerable bend every number.' },
+];
+// Role template: cost/value scale with tier; fx describes the extra effect.
+const ROLES = [
+  { id: 'striker', noun: 'Striker', kind: 'attack', cost: t => (t <= 2 ? 1 : t <= 4 ? 2 : 3),
+    value: t => 4 + t * 3, text: (v) => `Deal ${v} to the lane spirit. Overflow hits the duelist.` },
+  { id: 'guardian', noun: 'Guardian', kind: 'block', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 5 + t * 3, text: (v) => `Gain ${v} block. Halved in a dark lane.` },
+  { id: 'hexer', noun: 'Hexer', kind: 'hex', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 2 + t, text: (v, s) => `Apply ${v} ${s.id === 'thorn' ? 'poison' : s.id === 'tide' ? 'frost' : 'burn'} (+ lane light).` },
+  { id: 'mender', noun: 'Mender', kind: 'mend', cost: t => (t <= 2 ? 1 : 2),
+    value: t => 3 + t * 2, text: (v) => `Heal ${v} life and gain ${Math.ceil(v / 2)} block.` },
+  { id: 'swift', noun: 'Swiftwing', kind: 'swift', cost: t => 1,
+    value: t => 2 + t * 2, text: (v, s, t) => `Deal ${v} damage. Draw ${t >= 4 ? 2 : 1} card${t >= 4 ? 's' : ''}.` },
+  { id: 'warden', noun: 'Warden', kind: 'ward', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 4 + t * 2, text: (v, s, t) => `Gain ${v} block, ${t >= 3 ? 2 : 1} ward (negates a hit).` },
+  { id: 'duelist', noun: 'Duelist', kind: 'duel', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 3 + t * 3, text: (v, s, t) => `Deal ${v}. Apply ${1 + Math.floor(t / 3)} weak (foes hit softer).` },
+  { id: 'sage', noun: 'Sage', kind: 'sage', cost: t => (t <= 2 ? 0 : 1),
+    value: t => 1 + Math.floor(t / 2), text: (v, s, t) => `Draw ${1 + Math.floor(t / 2)}. ${t >= 4 ? 'Gain 1 ember.' : 'Lights lane twice.'}` },
+  { id: 'pyre', noun: 'Pyre Herald', kind: 'pyre', cost: t => (t <= 3 ? 2 : 3),
+    value: t => 2 + t * 2, text: (v) => `Deal ${v} to EVERY intent spirit. Exhaust.` },
+  { id: 'colossus', noun: 'Colossus', kind: 'colossus', cost: t => (t <= 2 ? 2 : 3),
+    value: t => 9 + t * 4, text: (v, s, t) => `Deal ${v} damage. ${t >= 5 ? 'Gain 8 block. ' : ''}Exhaust.` },
+];
+const TIER_NAMES = ['Spark', 'Kindled', 'Bright', 'Radiant', 'Blazing', 'Eternal'];
+const CATALOGUE = [];
+for (let si = 0; si < SUITS.length; si++) {
+  for (let ro = 0; ro < ROLES.length; ro++) {
+    for (let tier = 1; tier <= 6; tier++) {
+      const suit = SUITS[si], role = ROLES[ro];
+      const value = role.value(tier) + (suit.id === 'ember' && role.kind === 'attack' ? 1 : 0)
+        + (suit.id === 'stone' && role.kind === 'block' ? 2 : 0);
+      CATALOGUE.push({
+        id: si * 60 + ro * 6 + (tier - 1), suit, role, tier,
+        name: `${suit.adj[tier - 1]} ${role.noun}`,
+        epithet: TIER_NAMES[tier - 1],
+        cost: role.cost(tier), value,
+        kind: role.kind,
+        exhaust: role.kind === 'pyre' || role.kind === 'colossus',
+        text: role.text(value, suit, tier),
+      });
+    }
+  }
+}
+const cardById = id => CATALOGUE[id];
+function randomCardId(minTier, maxTier) {
+  const pool = CATALOGUE.filter(c => c.tier >= minTier && c.tier <= maxTier);
+  return pool[Math.floor(rng() * pool.length)].id;
+}
+
+// ---------- 24 duelists ----------
+const DUELIST_NAMES = [
+  ['Mothkeeper Lio', 'ember', 'Her moths feed on your brightest lane.'],
+  ['Sister Brine', 'tide', 'She drowns lanterns one tide at a time.'],
+  ['Old Briar', 'thorn', 'Roots remember every duel.'],
+  ['Kite-Runner Asha', 'gale', 'Faster than the wind she rides.'],
+  ['Bastion Bram', 'stone', 'A wall that learned to duel.'],
+  ['Veil of Noon', 'moon', 'She duels at the hour shadows vanish.'],
+  ['Cinder Abbot', 'ember', 'BOSS — his pyre relights itself.'],
+  ['The Drowned Bell', 'tide', 'It tolls under black water.'],
+  ['Thornmother', 'thorn', 'BOSS — every thorn is a promise.'],
+  ['Storm Herald Vey', 'gale', 'Thunder arrives after she does.'],
+  ['Quarry Saint', 'stone', 'Carved from the last mountain.'],
+  ['Eclipse Sovereign', 'moon', 'FINAL BOSS — she owns the dark.'],
+  ['Lantern Thief Pip', 'gale', 'Steals light, sells it back.'],
+  ['Widow of Wicks', 'ember', 'Trims wicks. And duelists.'],
+  ['Fog Fisher Nan', 'tide', 'Casts nets where lanes go dark.'],
+  ['Hedge Knight Rue', 'thorn', 'Sworn to the bramble court.'],
+  ['Anvil Poet', 'stone', 'Every verse lands like a hammer.'],
+  ['Star Counter Ilo', 'moon', 'Counts stars. Subtracts duelists.'],
+  ['Ash Cartographer', 'ember', 'Maps fires that have not happened.'],
+  ['Reef Diver Senn', 'tide', 'Duels by held breath.'],
+  ['Mossback Giant', 'thorn', 'Slow, green, inevitable.'],
+  ['Cyclone Cantor', 'gale', 'Sings the roof off the night.'],
+  ['Onyx Confessor', 'stone', 'Hears confessions. Keeps the stones.'],
+  ['Pale Archivist', 'moon', 'Files duelists under "dark".'],
+];
+const suitById = id => SUITS.find(s => s.id === id);
+const DUELISTS = DUELIST_NAMES.map(([name, suitId, ability], i) => ({
+  idx: i, name, suit: suitById(suitId), ability,
+  boss: i === 6 || i === 8 || i === 11,
+  baseHp: 34 + i * 4 + (i === 6 || i === 8 ? 26 : i === 11 ? 48 : 0),
+  atk: 4 + Math.floor(i / 2),
+  handSize: 4 + (i % 3),
+}));
+const CAMPAIGN_NODES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]; // 12 nodes, bosses at 7/9/12
+
+// ---------- 48 relics ----------
+const RELIC_DEFS = [
+  ['First Wick', '+6 max life, heal 6', { maxHp: 6 }],
+  ['Twin Flames', 'Start each duel with lane 2 lit (light 2)', { startLight: 1 }],
+  ['Ember Purse', '+1 energy on turn 1', { firstEnergy: 1 }],
+  ['Paper Shield', 'Start each duel with 8 block', { startBlock: 8 }],
+  ['Moth Charm', 'Draw +1 card on turn 1', { firstDraw: 1 }],
+  ['Glass Lantern', 'Damage from light-3 lanes +2', { brightBonus: 2 }],
+  ['Darkwood Frame', 'Block in dark lanes is not halved', { darkBlock: 1 }],
+  ['Thorn Locket', 'Foe starts each duel with 3 poison', { foePoison: 3 }],
+  ['Cinder Bell', 'Foe starts each duel with 3 burn', { foeBurn: 3 }],
+  ['Frost Bead', 'Intent spirits start frosted (-2 ATK)', { foeFrost: 2 }],
+  ['Ward Sigil', 'Start each duel with 1 ward', { startWard: 1 }],
+  ['Kindled Heart', 'Heal 4 after every victory', { winHeal: 4 }],
+  ['Oil Flask', '+1 energy every third turn', { thirdEnergy: 1 }],
+  ['Wide Wick', 'Hand size +1 every turn', { handPlus: 1 }],
+  ['Mirror Shard', 'First attack each duel strikes twice at half', { mirror: 1 }],
+  ['Stone Knot', 'Block no longer expires between turns (half kept)', { keepBlock: 1 }],
+  ['Moon Dial', 'Weak you apply lasts +1', { weakPlus: 1 }],
+  ['Gale Ribbon', 'Swift cards draw +1 extra', { swiftDraw: 1 }],
+  ['Sage Incense', 'Sage cards also gain 4 block', { sageBlock: 4 }],
+  ['Pyre Coal', 'Pyre cards deal +3', { pyreBonus: 3 }],
+  ['Colossus Chip', 'Colossus cards cost 1 less', { colossusCheap: 1 }],
+  ['Mender Thread', 'Mending heals +3', { mendBonus: 3 }],
+  ['Hexer Ink', 'Hexes apply +2', { hexBonus: 2 }],
+  ['Duelist Glove', 'Duelist cards apply +1 weak', { duelWeak: 1 }],
+  ['Warden Oath', 'Ward cards grant +1 ward', { wardPlus: 1 }],
+  ['Guardian Bell', 'Guardian cards gain +4 block', { guardBonus: 4 }],
+  ['Striker Edge', 'Striker cards deal +2', { strikerBonus: 2 }],
+  ['Lantern Oil', 'Lighting a lane also gains 2 block', { lightBlock: 2 }],
+  ['Night Lens', 'Foes in dark lanes no longer hit harder', { nightLens: 1 }],
+  ['Dawn Primer', 'All lanes start at light 1', { dawnLight: 1 }],
+  ['Ember Crown', '+10 max life', { maxHp: 10 }],
+  ['Tide Pearl', 'Heal 2 at the start of each turn', { turnHeal: 2 }],
+  ['Thorn Seed', 'Poison ticks +1 harder', { poisonPlus: 1 }],
+  ['Burning Page', 'Burn ticks +1 harder', { burnPlus: 1 }],
+  ['Frost Mirror', 'Frost also weakens the duelist', { frostWeak: 1 }],
+  ['Vulnerable Mark', 'Foe starts vulnerable (+50% damage taken)', { foeVuln: 2 }],
+  ['Second Wick', '+1 energy when below half life', { desperate: 1 }],
+  ['Relic of Roads', 'Draft rewards offer 4 cards', { draftPlus: 1 }],
+  ['Coin of Dusk', 'Victory also heals 2 per lane lit', { duskHeal: 1 }],
+  ['Iron Wick', 'Take 1 less damage from every hit', { armor: 1 }],
+  ['Paper Moth', 'Exhausted cards draw 1', { exhaustDraw: 1 }],
+  ['Sparrow Charm', '0-cost cards also gain 2 block', { freeBlock: 2 }],
+  ['Deep Reservoir', 'Draw +1 when your hand empties', { emptyDraw: 1 }],
+  ['Twin Lanterns', 'Playing a card lights its lane +1 extra', { doubleLight: 1 }],
+  ['Eclipse Coin', 'Dark-lane attacks deal +3', { darkStrike: 3 }],
+  ['Radiant Core', 'Light-3 lanes heal you 1 at turn start', { radiantHeal: 1 }],
+  ['Last Match', 'Survive a fatal hit once per duel at 1 life', { lastMatch: 1 }],
+  ['Archive Key', 'See the foe hand count +2 cards revealed', { reveal: 2 }],
+];
+const RELICS = RELIC_DEFS.map(([name, text, fx], i) => ({ id: i, name, text, fx }));
+
+// ---------- 12 puzzle duels: win this turn ----------
+const PUZZLES = [];
+for (let i = 0; i < 12; i++) {
+  PUZZLES.push({
+    name: `Puzzle ${i + 1}: ${['First Light', 'Guard the Dark', 'Two Lanes', 'Overflow', 'Burning Question', 'Frostbite', 'The Dark Hits Back', 'Wardens Dilemma', 'Pyre Logic', 'Colossus Steps', 'Eclipse Math', 'Last Lantern'][i]}`,
+    foeHp: 14 + i * 4, energy: 3 + Math.floor(i / 4),
+    light: [[1, 0, 0], [0, 2, 0], [2, 0, 2], [3, 1, 0], [0, 0, 3], [1, 1, 1], [0, 3, 0], [2, 2, 0], [0, 1, 3], [3, 0, 3], [0, 0, 0], [2, 0, 1]][i],
+    hint: 'Win this turn. Light a lane before you strike from it.',
+  });
+}
+
+// ---------- audio (synthesized, no assets) ----------
+let audioCtx = null, muted = false;
+function beep(freq, dur = 0.12, type = 'sine', gain = 0.05, slide = 0) {
+  if (muted) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + dur);
+  } catch (e) { /* audio is optional */ }
+}
+const sfx = {
+  play: () => beep(520, 0.1, 'triangle', 0.05, 240),
+  hit: () => beep(160, 0.16, 'sawtooth', 0.045, -70),
+  block: () => beep(300, 0.12, 'square', 0.03, 60),
+  hurt: () => beep(110, 0.22, 'sawtooth', 0.06, -40),
+  draw: () => beep(700, 0.06, 'sine', 0.025, 120),
+  win: () => { beep(523, 0.18, 'triangle', 0.06); setTimeout(() => beep(784, 0.28, 'triangle', 0.06), 140); },
+  lose: () => beep(220, 0.5, 'triangle', 0.06, -140),
+  select: () => beep(880, 0.05, 'sine', 0.02),
+};
+
+// ---------- game state ----------
+const G = {
+  screen: 'title', // title | battle | campaign | victory | defeat | draft | help | puzzles
+  mode: 'campaign', // campaign | gauntlet | endless | puzzle | daily
+  seed: 20261218,
+  node: 0, campaignDone: 0, streak: 0, puzzleIdx: 0, puzzlesDone: 0,
+  playerHp: 72, playerMaxHp: 72, block: 0, energy: 3, maxEnergy: 3,
+  deck: [], hand: [], drawPile: [], discard: [], exhausted: [],
+  relics: [], sel: -1, hover: -1, mouseX: -1, mouseY: -1,
+  turn: 1, light: [1, 2, 1], lanesPlayed: [[], [], []],
+  foe: null, foeHp: 40, foeMaxHp: 40, foeHand: 5, intents: [null, null, null],
+  pStatus: {}, fStatus: {}, log: [], floaters: [], shake: 0, flashLane: -1, flashT: 0,
+  rewardCards: [], rewardRelic: null, draftPicks: 0, draftPool: [],
+  lastMatchUsed: false, mirrorUsed: false, msg: '', msgT: 0,
+  stats: { played: 0, damage: 0, blocked: 0, duelsWon: 0 },
+};
+const LANES = ['West Lantern', 'Heart Lantern', 'East Lantern'];
+function relicFx(key) {
+  let v = 0;
+  for (const id of G.relics) v += RELICS[id].fx[key] || 0;
+  return v;
+}
+function logLine(s) { G.log.unshift(s); G.log = G.log.slice(0, 4); }
+function floater(x, y, text, color) { G.floaters.push({ x, y, text, color, t: 0 }); }
+function say(s) { G.msg = s; G.msgT = 2.6; if (statusEl) statusEl.textContent = s; }
+
+function starterDeck() {
+  const d = [];
+  // 20 cards: a readable spread of suits/roles at tiers 1-2.
+  const recipe = [
+    [0, 0, 1], [0, 0, 2], [3, 0, 1], [4, 0, 1], [1, 1, 1], [4, 1, 2], [5, 1, 1],
+    [0, 2, 1], [2, 2, 1], [1, 3, 1], [3, 4, 1], [3, 4, 2], [5, 6, 1], [2, 6, 2],
+    [4, 5, 1], [5, 7, 1], [0, 8, 1], [4, 9, 1], [1, 0, 2], [2, 1, 1],
+  ];
+  for (const [si, ro, tier] of recipe) d.push(si * 60 + ro * 6 + (tier - 1));
+  return d;
+}
+function newRun(mode, seed) {
+  G.mode = mode; G.seed = seed; rng = mulberry(seed);
+  G.node = 0; G.campaignDone = 0; G.streak = 0; G.puzzlesDone = 0;
+  G.playerMaxHp = 72; G.playerHp = 72;
+  G.deck = starterDeck(); G.relics = [];
+  G.stats = { played: 0, damage: 0, blocked: 0, duelsWon: 0 };
+}
+function makeIntent(duelist, lane) {
+  const spiritNames = ['Wick Wraith', 'Lantern Moth', 'Ash Sprite', 'Fog Hound', 'Thorn Imp', 'Bell Ghost', 'Cinder Fox', 'Tide Serpent', 'Stone Gargoyle', 'Moon Bat'];
+  const hp = 6 + duelist.atk + ri(0, 6) + (duelist.boss ? 8 : 0);
+  return {
+    name: pick(spiritNames), suit: duelist.suit, lane,
+    hp, maxHp: hp, atk: Math.max(2, duelist.atk + ri(-1, 2)),
+  };
+}
+function startDuel(duelistIdx, opts = {}) {
+  const d = DUELISTS[duelistIdx % DUELISTS.length];
+  G.foe = d;
+  const scale = opts.scale || 1;
+  G.foeMaxHp = Math.round((opts.foeHp || d.baseHp) * scale);
+  G.foeHp = G.foeMaxHp;
+  G.foeHand = d.handSize;
+  G.turn = 1; G.sel = -1;
+  G.light = opts.light ? [...opts.light] : [1, 2, 1];
+  if (relicFx('dawnLight')) G.light = G.light.map(v => Math.max(v, 1));
+  if (relicFx('startLight')) G.light[1] = Math.max(G.light[1], 2);
+  G.lanesPlayed = [[], [], []];
+  G.block = relicFx('startBlock');
+  G.pStatus = { ward: relicFx('startWard') };
+  G.fStatus = { burn: relicFx('foeBurn'), poison: relicFx('foePoison'), frost: relicFx('foeFrost'), vuln: relicFx('foeVuln') };
+  G.lastMatchUsed = false; G.mirrorUsed = false;
+  G.drawPile = shuffle([...G.deck]);
+  G.hand = []; G.discard = []; G.exhausted = [];
+  G.intents = [0, 1, 2].map(l => (l === 1 || rng() < 0.75) ? makeIntent(d, l) : null);
+  if (!G.intents.some(Boolean)) G.intents[1] = makeIntent(d, 1);
+  beginTurn(true);
+  G.screen = 'battle';
+  logLine(`Duel vs ${d.name}. ${d.ability}`);
+  say(`Duel vs ${d.name} — light a lane, then strike from it.`);
+}
+function drawCards(n) {
+  for (let i = 0; i < n; i++) {
+    if (G.hand.length >= 9) return;
+    if (!G.drawPile.length) {
+      if (!G.discard.length) return;
+      G.drawPile = shuffle(G.discard); G.discard = [];
+      logLine('Discard shuffled back into the deck.');
+    }
+    G.hand.push(G.drawPile.pop()); sfx.draw();
+  }
+}
+function beginTurn(first = false) {
+  if (!first) G.turn++;
+  G.maxEnergy = 3;
+  G.energy = G.maxEnergy
+    + (G.turn === 1 ? relicFx('firstEnergy') : 0)
+    + (G.turn % 3 === 0 ? relicFx('thirdEnergy') : 0)
+    + (relicFx('desperate') && G.playerHp < G.playerMaxHp / 2 ? 1 : 0);
+  if (G.mode === 'puzzle' && first) G.energy = PUZZLES[G.puzzleIdx].energy;
+  if (!first) {
+    G.block = relicFx('keepBlock') ? Math.floor(G.block / 2) : 0;
+    if (relicFx('turnHeal')) G.playerHp = Math.min(G.playerMaxHp, G.playerHp + relicFx('turnHeal'));
+    if (relicFx('radiantHeal')) {
+      const lit = G.light.filter(v => v >= 3).length;
+      if (lit) G.playerHp = Math.min(G.playerMaxHp, G.playerHp + lit);
+    }
+  }
+  const drawN = 5 + relicFx('handPlus') + (first ? relicFx('firstDraw') : 0);
+  if (first && G.mode === 'puzzle') {
+    // Fixed puzzle hand: strong, readable, exactly enough if lit well.
+    const p = G.puzzleIdx;
+    G.hand = [0 * 60 + 0 * 6 + 2, 3 * 60 + 4 * 6 + 1, 4 * 60 + 1 * 6 + 1,
+      0 * 60 + 9 * 6 + 1, 5 * 60 + 6 * 6 + 2, 2 * 60 + 2 * 6 + (p % 3)].slice(0, 5 + Math.floor(p / 6));
+    G.drawPile = G.drawPile.filter(id => !G.hand.includes(id));
+  } else {
+    drawCards(drawN - (first ? 0 : Math.min(2, G.hand.length)));
+    if (!first && G.hand.length < 5) drawCards(5 - G.hand.length);
+  }
+  G.sel = -1;
+}
+function cardCost(card) {
+  let c = card.cost;
+  if (card.kind === 'colossus') c -= relicFx('colossusCheap');
+  return Math.max(0, c);
+}
+function damageFoe(amount, lane, sourceName) {
+  // Intent spirit in the lane soaks damage first; overflow hits the duelist.
+  let dmg = amount;
+  if (G.fStatus.vuln > 0) dmg = Math.round(dmg * 1.5);
+  const spirit = G.intents[lane];
+  if (spirit && spirit.hp > 0) {
+    const dealt = Math.min(spirit.hp, dmg);
+    spirit.hp -= dealt; dmg -= dealt;
+    floater(laneX(lane), 250, `-${dealt}`, '#ffd76b');
+    if (spirit.hp <= 0) {
+      logLine(`${spirit.name} snuffed out in ${LANES[lane]}.`);
+      G.intents[lane] = null;
+    }
+  }
+  if (dmg > 0) {
+    G.foeHp -= dmg; G.stats.damage += dmg;
+    floater(330, 60, `-${dmg}`, '#ff8a6b');
+  }
+  sfx.hit(); G.shake = Math.max(G.shake, 4);
+  if (sourceName) logLine(sourceName);
+  checkEnd();
+}
+function gainBlock(amount, lane) {
+  let b = amount;
+  if (G.light[lane] === 0 && !relicFx('darkBlock')) b = Math.ceil(b / 2);
+  G.block += b; G.stats.blocked += b;
+  floater(300, 462, `+${b} block`, '#9fd0ff');
+  sfx.block();
+  return b;
+}
+function playCard(handIdx, lane) {
+  if (G.screen !== 'battle' || handIdx < 0 || handIdx >= G.hand.length) return false;
+  const card = cardById(G.hand[handIdx]);
+  const cost = cardCost(card);
+  if (cost > G.energy) { say(`Not enough ember: ${card.name} costs ${cost}, you have ${G.energy}.`); return false; }
+  G.energy -= cost;
+  G.hand.splice(handIdx, 1);
+  G.sel = -1; G.stats.played++;
+  // THE HOOK: light this lane, darken the others.
+  const lightGain = 1 + relicFx('doubleLight') + (card.kind === 'sage' && card.tier < 4 ? 1 : 0);
+  G.light[lane] = clamp(G.light[lane] + lightGain, 0, 3);
+  for (let l = 0; l < 3; l++) if (l !== lane) G.light[l] = clamp(G.light[l] - 1, 0, 3);
+  G.flashLane = lane; G.flashT = 0.45;
+  G.lanesPlayed[lane].push(card.id);
+  if (relicFx('lightBlock')) G.block += relicFx('lightBlock');
+  if (cost === 0 && relicFx('freeBlock')) G.block += relicFx('freeBlock');
+  const light = G.light[lane];
+  const v = card.value;
+  sfx.play();
+  logLine(`Played ${card.name} into ${LANES[lane]} (light ${light}).`);
+  switch (card.kind) {
+    case 'attack': {
+      let dmg = v + light + relicFx('strikerBonus')
+        + (light >= 3 ? relicFx('brightBonus') : 0)
+        + (light === 0 ? relicFx('darkStrike') : 0);
+      damageFoe(dmg, lane, `${card.name} strikes for ${dmg} (value ${v} + light ${light}).`);
+      if (relicFx('mirror') && !G.mirrorUsed && G.screen === 'battle') {
+        G.mirrorUsed = true; damageFoe(Math.ceil(dmg / 2), lane, 'Mirror Shard echoes the strike.');
+      }
+      break;
+    }
+    case 'block': gainBlock(v + relicFx('guardBonus'), lane); break;
+    case 'hex': {
+      const amt = v + light + relicFx('hexBonus');
+      const key = card.suit.id === 'thorn' ? 'poison' : card.suit.id === 'tide' ? 'frost' : 'burn';
+      G.fStatus[key] = (G.fStatus[key] || 0) + amt;
+      if (key === 'frost' && relicFx('frostWeak')) G.fStatus.weak = (G.fStatus.weak || 0) + 1;
+      floater(430, 60, `${key} +${amt}`, card.suit.color);
+      break;
+    }
+    case 'mend': {
+      const heal = v + relicFx('mendBonus');
+      G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
+      floater(180, 462, `+${heal} life`, '#8affa8');
+      gainBlock(Math.ceil(v / 2), lane);
+      break;
+    }
+    case 'swift': {
+      damageFoe(v + light, lane, `${card.name} darts for ${v + light}.`);
+      drawCards((card.tier >= 4 ? 2 : 1) + relicFx('swiftDraw'));
+      break;
+    }
+    case 'ward': {
+      gainBlock(v, lane);
+      G.pStatus.ward = (G.pStatus.ward || 0) + (card.tier >= 3 ? 2 : 1) + relicFx('wardPlus');
+      break;
+    }
+    case 'duel': {
+      damageFoe(v + light, lane, `${card.name} duels for ${v + light}.`);
+      G.fStatus.weak = (G.fStatus.weak || 0) + 1 + Math.floor(card.tier / 3) + relicFx('duelWeak') + relicFx('weakPlus');
+      break;
+    }
+    case 'sage': {
+      drawCards(1 + Math.floor(card.tier / 2));
+      if (card.tier >= 4) G.energy += 1;
+      if (relicFx('sageBlock')) G.block += relicFx('sageBlock');
+      break;
+    }
+    case 'pyre': {
+      for (let l = 0; l < 3; l++) {
+        if (G.intents[l]) damageFoe(v + relicFx('pyreBonus') + (l === lane ? light : 0), l, null);
+        if (G.screen !== 'battle') break;
+      }
+      logLine(`${card.name} burns every lane.`);
+      break;
+    }
+    case 'colossus': {
+      damageFoe(v + light, lane, `${card.name} falls for ${v + light}.`);
+      if (card.tier >= 5) gainBlock(8, lane);
+      break;
+    }
+  }
+  if (card.exhaust) { G.exhausted.push(card.id); if (relicFx('exhaustDraw')) drawCards(1); }
+  else G.discard.push(card.id);
+  if (!G.hand.length && relicFx('emptyDraw')) drawCards(1);
+  checkEnd();
+  return true;
+}
+function endTurn() {
+  if (G.screen !== 'battle') return;
+  // Foe statuses tick first: burn and poison work while you watch.
+  if (G.fStatus.burn > 0) {
+    const d = G.fStatus.burn + relicFx('burnPlus');
+    G.foeHp -= d; floater(330, 60, `burn -${d}`, '#ff7a3c');
+    G.fStatus.burn = Math.max(0, G.fStatus.burn - 1);
+    logLine(`Burn deals ${d} to ${G.foe.name}.`);
+  }
+  if (G.fStatus.poison > 0) {
+    const d = G.fStatus.poison + relicFx('poisonPlus');
+    G.foeHp -= d; floater(390, 60, `poison -${d}`, '#5fd35f');
+    G.fStatus.poison = Math.max(0, G.fStatus.poison - 1);
+    logLine(`Poison deals ${d} (ignores block).`);
+  }
+  if (checkEnd()) return;
+  // Intent spirits strike. Dark lanes make them braver.
+  for (let l = 0; l < 3; l++) {
+    const s = G.intents[l];
+    if (!s) continue;
+    let atk = s.atk
+      + (G.light[l] === 0 && !relicFx('nightLens') ? 2 : 0)
+      - (G.fStatus.frost > 0 ? 2 : 0)
+      - (G.fStatus.weak > 0 ? 2 : 0);
+    atk = Math.max(0, atk);
+    if (atk === 0) { logLine(`${s.name} is too frosted/weak to strike.`); continue; }
+    if (G.pStatus.ward > 0) {
+      G.pStatus.ward--; logLine(`Ward negates ${s.name}'s ${atk} damage.`);
+      floater(300, 462, 'WARD', '#e0b36a'); continue;
+    }
+    atk = Math.max(0, atk - relicFx('armor'));
+    const blocked = Math.min(G.block, atk);
+    G.block -= blocked;
+    const through = atk - blocked;
+    G.playerHp -= through;
+    floater(180, 462, through ? `-${through}` : 'blocked', through ? '#ff8a6b' : '#9fd0ff');
+    logLine(`${s.name} hits for ${atk}${blocked ? ` (${blocked} blocked)` : ''}${G.light[l] === 0 ? ' from the dark (+2)' : ''}.`);
+    if (through) { sfx.hurt(); G.shake = Math.max(G.shake, 6); }
+    if (G.playerHp <= 0) {
+      if (relicFx('lastMatch') && !G.lastMatchUsed) {
+        G.lastMatchUsed = true; G.playerHp = 1;
+        logLine('Last Match flares: you survive at 1 life.');
+      } else { checkEnd(true); return; }
+    }
+  }
+  if (G.fStatus.frost > 0) G.fStatus.frost--;
+  if (G.fStatus.weak > 0) G.fStatus.weak--;
+  if (G.fStatus.vuln > 0) G.fStatus.vuln--;
+  // The duelist plays from their hand: refill empty lanes, then draw.
+  for (let l = 0; l < 3; l++) {
+    if (!G.intents[l] && G.foeHand > 0) {
+      G.foeHand--; G.intents[l] = makeIntent(G.foe, l);
+      logLine(`${G.foe.name} plays a card into ${LANES[l]}.`);
+    }
+  }
+  G.foeHand = Math.min(7, G.foeHand + 2);
+  if (G.mode === 'puzzle') { // one turn only
+    G.screen = 'defeat'; sfx.lose();
+    say('The puzzle lantern goes out. Press R to retry it.');
+    return;
+  }
+  beginTurn(false);
+  say(`Turn ${G.turn}. Light ${G.light.join('/')} — strike from the light.`);
+}
+function checkEnd(forceLose = false) {
+  if (G.screen !== 'battle') return true;
+  if (G.foeHp <= 0) {
+    G.foeHp = 0; G.stats.duelsWon++; G.streak++;
+    if (G.mode === 'campaign') G.campaignDone = Math.max(G.campaignDone, G.node + 1);
+    if (G.mode === 'puzzle') G.puzzlesDone = Math.max(G.puzzlesDone, G.puzzleIdx + 1);
+    const heal = relicFx('winHeal') + (relicFx('duskHeal') ? G.light.filter(v => v > 0).length * 2 : 0);
+    if (heal) G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
+    // Rewards: draft 1 of 3 (or 4) cards + a relic every other duel.
+    const tierCap = clamp(2 + Math.floor(G.stats.duelsWon / 2), 2, 6);
+    const n = 3 + relicFx('draftPlus');
+    G.rewardCards = [];
+    while (G.rewardCards.length < n) {
+      const id = randomCardId(1, tierCap);
+      if (!G.rewardCards.includes(id)) G.rewardCards.push(id);
+    }
+    const unowned = RELICS.filter(r => !G.relics.includes(r.id));
+    G.rewardRelic = (G.stats.duelsWon % 2 === 1 && unowned.length) ? pick(unowned) : null;
+    G.screen = 'victory'; sfx.win();
+    say(`Victory over ${G.foe.name}. Draft a card, then take the next duel.`);
+    return true;
+  }
+  if (forceLose || G.playerHp <= 0) {
+    G.playerHp = Math.max(0, G.playerHp);
+    G.screen = 'defeat'; sfx.lose();
+    say(`Defeat. ${G.foe.name} snuffs your lantern on turn ${G.turn}.`);
+    return true;
+  }
+  return false;
+}
+function claimReward(cardId) {
+  if (cardId != null) { G.deck.push(cardId); logLine(`Drafted ${cardById(cardId).name} into your deck (${G.deck.length} cards).`); }
+  if (G.rewardRelic) {
+    G.relics.push(G.rewardRelic.id);
+    if (G.rewardRelic.fx.maxHp) {
+      G.playerMaxHp += G.rewardRelic.fx.maxHp;
+      G.playerHp = Math.min(G.playerMaxHp, G.playerHp + G.rewardRelic.fx.maxHp);
+    }
+    logLine(`Relic gained: ${G.rewardRelic.name}.`);
+    G.rewardRelic = null;
+  }
+  G.rewardCards = [];
+}
+function nextDuel() {
+  if (G.mode === 'campaign') {
+    G.node++;
+    if (G.node >= CAMPAIGN_NODES.length) {
+      G.screen = 'campaign';
+      say('Campaign complete — the Eclipse Sovereign is beaten. Pick any node to replay, or press N for Endless Night.');
+      return;
+    }
+    startDuel(CAMPAIGN_NODES[G.node]);
+  } else if (G.mode === 'endless' || G.mode === 'daily') {
+    const idx = ri(0, DUELISTS.length - 1);
+    startDuel(idx, { scale: 1 + G.streak * 0.18 });
+    G.playerHp = Math.min(G.playerMaxHp, G.playerHp + 10);
+  } else if (G.mode === 'gauntlet') {
+    startDuel(ri(0, 15), { scale: 1 + G.streak * 0.12 });
+    G.playerHp = Math.min(G.playerMaxHp, G.playerHp + 8);
+  } else if (G.mode === 'puzzle') {
+    G.puzzleIdx = Math.min(PUZZLES.length - 1, G.puzzleIdx + 1);
+    startPuzzle(G.puzzleIdx);
+  }
+}
+function startPuzzle(i) {
+  G.mode = 'puzzle'; G.puzzleIdx = i;
+  const p = PUZZLES[i];
+  if (!G.deck.length) { newRun('puzzle', 777 + i); G.mode = 'puzzle'; G.puzzleIdx = i; }
+  G.playerHp = G.playerMaxHp;
+  startDuel(i % DUELISTS.length, { foeHp: p.foeHp, light: p.light });
+  say(`${p.name}: ${p.hint}`);
+}
+function startGauntletDraft() {
+  newRun('gauntlet', (Date.now() % 100000) | 0);
+  G.deck = []; G.draftPicks = 0;
+  G.draftPool = [randomCardId(1, 3), randomCardId(1, 4), randomCardId(2, 4)];
+  G.screen = 'draft';
+  say('Draft Gauntlet: pick 12 cards, one of three at a time.');
+}
+
+// ---------- drawing helpers ----------
+let hitboxes = [];
+function hit(x, y, w, h, fn, label) { hitboxes.push({ x, y, w, h, fn, label }); }
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function txt(s, x, y, size = 16, color = '#f2ead8', align = 'left', weight = 600) {
+  ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.font = `${weight} ${size}px Georgia, 'Times New Roman', serif`;
+  ctx.fillText(s, x, y);
+}
+function wrap(s, x, y, maxW, size, color, lineH, align = 'left', weight = 500) {
+  ctx.font = `${weight} ${size}px Georgia, serif`;
+  const words = s.split(' '); let line = '', yy = y;
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) {
+      txt(line, x, yy, size, color, align, weight); yy += lineH; line = w;
+    } else line = test;
+  }
+  if (line) txt(line, x, yy, size, color, align, weight);
+  return yy;
+}
+function panel(x, y, w, h, fill = 'rgba(16,20,38,0.92)', stroke = '#4a5578') {
+  rr(x, y, w, h, 14); ctx.fillStyle = fill; ctx.fill();
+  ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke();
+}
+function button(x, y, w, h, label, fn, accent = '#ffb347', size = 17) {
+  const hov = G.mouseX >= x && G.mouseX <= x + w && G.mouseY >= y && G.mouseY <= y + h;
+  rr(x, y, w, h, 10);
+  ctx.fillStyle = hov ? '#3a2c14' : '#241d10'; ctx.fill();
+  ctx.strokeStyle = accent; ctx.lineWidth = hov ? 2.5 : 1.5; ctx.stroke();
+  txt(label, x + w / 2, y + h / 2, size, hov ? '#ffe3ae' : '#f2d9a8', 'center', 700);
+  hit(x, y, w, h, fn, label);
+}
+function suitIcon(suit, x, y, r) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = suit.color; ctx.strokeStyle = suit.color; ctx.lineWidth = 2;
+  if (suit.id === 'ember') { // flame
+    ctx.beginPath(); ctx.moveTo(0, -r);
+    ctx.quadraticCurveTo(r * 0.9, -r * 0.1, r * 0.55, r * 0.6);
+    ctx.quadraticCurveTo(r * 0.3, r, 0, r);
+    ctx.quadraticCurveTo(-r * 0.3, r, -r * 0.55, r * 0.6);
+    ctx.quadraticCurveTo(-r * 0.9, -r * 0.1, 0, -r); ctx.fill();
+    ctx.fillStyle = suit.glow; ctx.beginPath(); ctx.arc(0, r * 0.35, r * 0.32, 0, 7); ctx.fill();
+  } else if (suit.id === 'tide') { // droplet
+    ctx.beginPath(); ctx.moveTo(0, -r);
+    ctx.quadraticCurveTo(r * 0.85, r * 0.25, r * 0.6, r * 0.65);
+    ctx.quadraticCurveTo(r * 0.35, r, 0, r);
+    ctx.quadraticCurveTo(-r * 0.35, r, -r * 0.6, r * 0.65);
+    ctx.quadraticCurveTo(-r * 0.85, r * 0.25, 0, -r); ctx.fill();
+  } else if (suit.id === 'thorn') { // leaf with thorn stem
+    ctx.beginPath(); ctx.moveTo(0, -r);
+    ctx.quadraticCurveTo(r, 0, 0, r * 0.8);
+    ctx.quadraticCurveTo(-r, 0, 0, -r); ctx.fill();
+    ctx.strokeStyle = suit.dark; ctx.beginPath(); ctx.moveTo(0, -r * 0.8); ctx.lineTo(0, r); ctx.stroke();
+  } else if (suit.id === 'gale') { // swirl arcs
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.arc(0, 0, r * (0.35 + i * 0.3), i * 1.1, i * 1.1 + 3.6); ctx.stroke();
+    }
+  } else if (suit.id === 'stone') { // hexagon gem
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI / 3 * i - Math.PI / 2;
+      const px = Math.cos(a) * r, py = Math.sin(a) * r;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = suit.glow; ctx.beginPath(); ctx.arc(0, 0, r * 0.35, 0, 7); ctx.fill();
+  } else { // moon crescent
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath(); ctx.arc(r * 0.45, -r * 0.25, r * 0.8, 0, 7); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  ctx.restore();
+}
+function lantern(x, y, r, light, color = '#ffb347') {
+  // Paper lantern: ribs, caps, glow scaled by light level 0-3.
+  if (light > 0) {
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r * (2.2 + light));
+    g.addColorStop(0, `rgba(255,180,80,${0.22 + light * 0.13})`);
+    g.addColorStop(1, 'rgba(255,180,80,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r * (2.2 + light), 0, 7); ctx.fill();
+  }
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = light === 0 ? '#2a2f45' : color;
+  ctx.beginPath(); ctx.ellipse(0, 0, r * 0.78, r, 0, 0, 7); ctx.fill();
+  ctx.strokeStyle = light === 0 ? '#454d6e' : '#8a5a1e'; ctx.lineWidth = 1.4;
+  for (const f of [-0.5, 0, 0.5]) {
+    ctx.beginPath(); ctx.ellipse(0, 0, Math.abs(f) < 0.01 ? r * 0.2 : r * 0.78 * (1 - Math.abs(f) * 0.55), r, 0, 0, 7); ctx.stroke();
+  }
+  ctx.fillStyle = '#3a2c14';
+  ctx.fillRect(-r * 0.34, -r - 5, r * 0.68, 6);
+  ctx.fillRect(-r * 0.34, r - 1, r * 0.68, 6);
+  ctx.strokeStyle = '#6b5322'; ctx.beginPath(); ctx.moveTo(0, -r - 5); ctx.lineTo(0, -r - 16); ctx.stroke();
+  if (light > 0) { ctx.fillStyle = '#fff3d0'; ctx.beginPath(); ctx.arc(0, 0, r * 0.3, 0, 7); ctx.fill(); }
+  ctx.restore();
+}
+function spiritPortrait(suit, x, y, r, seedN = 0) {
+  // Abstract lantern-spirit: hooded glow orb, closed-arc eyes, no mouth/teeth.
+  const g = ctx.createRadialGradient(x, y, 2, x, y, r * 1.9);
+  g.addColorStop(0, suit.color + '55'); g.addColorStop(1, suit.color + '00');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r * 1.9, 0, 7); ctx.fill();
+  ctx.fillStyle = suit.dark;
+  ctx.beginPath();
+  ctx.moveTo(x - r, y + r * 1.05);
+  ctx.quadraticCurveTo(x - r * 1.05, y - r * 0.7, x, y - r * 1.15);
+  ctx.quadraticCurveTo(x + r * 1.05, y - r * 0.7, x + r, y + r * 1.05);
+  ctx.quadraticCurveTo(x + r * 0.5, y + r * 0.8, x, y + r * 1.05);
+  ctx.quadraticCurveTo(x - r * 0.5, y + r * 0.8, x - r, y + r * 1.05);
+  ctx.fill();
+  ctx.strokeStyle = suit.color; ctx.lineWidth = 2; ctx.stroke();
+  const fg = ctx.createRadialGradient(x, y - r * 0.15, 1, x, y, r * 0.72);
+  fg.addColorStop(0, '#fff6dd'); fg.addColorStop(1, suit.glow);
+  ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(x, y - r * 0.12, r * 0.62, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#3a2c14'; ctx.lineWidth = Math.max(1.6, r * 0.07); ctx.lineCap = 'round';
+  for (const s of [-1, 1]) { // serene closed eyes (arcs)
+    ctx.beginPath(); ctx.arc(x + s * r * 0.26, y - r * 0.18, r * 0.13, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+  }
+  // tiny lantern held below the chin
+  lantern(x, y + r * 0.78, r * 0.3, 2, suit.color);
+  if (seedN % 3 === 0) { // horn / crest variant
+    ctx.strokeStyle = suit.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x - r * 0.4, y - r * 0.95); ctx.quadraticCurveTo(x - r * 0.75, y - r * 1.45, x - r * 0.35, y - r * 1.5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + r * 0.4, y - r * 0.95); ctx.quadraticCurveTo(x + r * 0.75, y - r * 1.45, x + r * 0.35, y - r * 1.5); ctx.stroke();
+  }
+}
+function lifeBar(x, y, w, hp, maxHp, color) {
+  rr(x, y, w, 20, 9); ctx.fillStyle = '#141830'; ctx.fill();
+  ctx.strokeStyle = '#4a5578'; ctx.lineWidth = 1.2; ctx.stroke();
+  const f = clamp(hp / Math.max(1, maxHp), 0, 1);
+  if (f > 0) { rr(x + 2, y + 2, (w - 4) * f, 16, 7); ctx.fillStyle = color; ctx.fill(); }
+  txt(`${hp} / ${maxHp} LIFE`, x + w / 2, y + 10, 14, '#ffffff', 'center', 800);
+}
+function statusChips(status, x, y) {
+  const defs = [['burn', '#ff7a3c'], ['poison', '#5fd35f'], ['frost', '#a8e2ff'],
+    ['weak', '#c9d6ff'], ['vuln', '#ff6b9d'], ['ward', '#e0b36a']];
+  let cx = x;
+  for (const [k, c] of defs) {
+    const v = status[k] || 0;
+    if (!v) continue;
+    const label = `${k.toUpperCase()} ${v}`;
+    ctx.font = '700 12px Georgia, serif';
+    const w = ctx.measureText(label).width + 16;
+    rr(cx, y - 11, w, 22, 11); ctx.fillStyle = '#141830'; ctx.fill();
+    ctx.strokeStyle = c; ctx.lineWidth = 1.3; ctx.stroke();
+    txt(label, cx + w / 2, y, 12, c, 'center', 700);
+    cx += w + 6;
+  }
+  return cx;
+}
+function drawCardFace(card, x, y, w, h, opts = {}) {
+  const suit = card.suit;
+  ctx.save();
+  if (opts.angle) { ctx.translate(x + w / 2, y + h); ctx.rotate(opts.angle); ctx.translate(-w / 2, -h); x = 0; y = 0; }
+  // shadow + body
+  rr(x + 3, y + 5, w, h, 12); ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();
+  const grad = ctx.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, '#232946'); grad.addColorStop(0.55, '#171c33'); grad.addColorStop(1, suit.dark);
+  rr(x, y, w, h, 12); ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = opts.selected ? '#ffd76b' : suit.color;
+  ctx.lineWidth = opts.selected ? 3.5 : 2; ctx.stroke();
+  rr(x + 5, y + 5, w - 10, h - 10, 9);
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1; ctx.stroke();
+  // cost orb (top-left, big and readable)
+  const cr = w * 0.115;
+  ctx.beginPath(); ctx.arc(x + cr + 7, y + cr + 7, cr, 0, 7);
+  ctx.fillStyle = opts.affordable === false ? '#5a3a3a' : '#ff9a3c'; ctx.fill();
+  ctx.strokeStyle = '#ffe3ae'; ctx.lineWidth = 2; ctx.stroke();
+  txt(String(cardCost(card)), x + cr + 7, y + cr + 8, cr * 1.25, '#2a1602', 'center', 900);
+  txt('EMBER', x + cr + 7, y + cr * 2 + 15, 8.5, '#ffc46b', 'center', 700);
+  // suit icon + suit name top-right
+  suitIcon(suit, x + w - cr - 8, y + cr + 7, cr * 0.92);
+  txt(suit.name.toUpperCase(), x + w - cr - 8, y + cr * 2 + 15, 9, suit.color, 'center', 800);
+  // name (wrapped, centered between cost and suit)
+  const nameSize = w > 150 ? 14.5 : 13;
+  wrap(card.name, x + w / 2, y + 24, w - cr * 2 - 56, nameSize, '#fff6dd', nameSize + 3, 'center', 800);
+  txt(`${card.epithet} · Tier ${card.tier}`, x + w / 2, y + 56, 10.5, '#b9c2e0', 'center', 600);
+  // art window: lantern spirit of the suit
+  const ay = y + 64, ah = h * 0.30;
+  rr(x + 10, ay, w - 20, ah, 8);
+  const ag = ctx.createRadialGradient(x + w / 2, ay + ah / 2, 4, x + w / 2, ay + ah / 2, w * 0.62);
+  ag.addColorStop(0, suit.dark); ag.addColorStop(1, '#0d1122');
+  ctx.fillStyle = ag; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.stroke();
+  spiritPortrait(suit, x + w / 2, ay + ah / 2, Math.min(w, ah) * 0.34, card.id);
+  // big value + kind
+  const vy = ay + ah + 22;
+  txt(String(card.value), x + 30, vy, 36, '#ffd76b', 'center', 900);
+  txt(card.kind === 'block' || card.kind === 'ward' ? 'BLOCK' : card.kind === 'mend' ? 'HEAL' : card.kind === 'hex' ? 'HEX' : card.kind === 'sage' ? 'DRAW' : 'DAMAGE',
+    x + 30, vy + 24, 9, '#b9c2e0', 'center', 800);
+  txt(card.role.noun.toUpperCase(), x + w - 14, vy - 8, 11, suit.color, 'right', 800);
+  txt(card.exhaust ? 'EXHAUST' : 'LANTERN CARD', x + w - 14, vy + 10, 9.5, '#8d97bb', 'right', 700);
+  // rules text
+  wrap(card.text, x + 12, vy + 38, w - 24, 11, '#e8e2d0', 13.5, 'left', 500);
+  // tier pips along the bottom
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath(); ctx.arc(x + w / 2 - 37.5 + i * 15, y + h - 13, 4.2, 0, 7);
+    ctx.fillStyle = i < card.tier ? suit.color : 'rgba(255,255,255,0.18)'; ctx.fill();
+  }
+  if (opts.keyLabel) {
+    rr(x + w / 2 - 13, y - 13, 26, 26, 7);
+    ctx.fillStyle = opts.selected ? '#ffd76b' : '#232946'; ctx.fill();
+    ctx.strokeStyle = '#8d97bb'; ctx.lineWidth = 1.2; ctx.stroke();
+    txt(opts.keyLabel, x + w / 2, y, 15, opts.selected ? '#2a1602' : '#f2ead8', 'center', 900);
+  }
+  ctx.restore();
+}
+function drawCardBack(x, y, w, h, suitColor = '#ffb347', angle = 0) {
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2); ctx.rotate(angle); ctx.translate(-w / 2, -h / 2);
+  rr(2, 4, w, h, 10); ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fill();
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, '#2b2140'); grad.addColorStop(1, '#141830');
+  rr(0, 0, w, h, 10); ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = suitColor; ctx.lineWidth = 2; ctx.stroke();
+  rr(6, 6, w - 12, h - 12, 8); ctx.strokeStyle = 'rgba(255,211,107,0.5)'; ctx.lineWidth = 1.2; ctx.stroke();
+  lantern(w / 2, h / 2, Math.min(w, h) * 0.3, 3, suitColor);
+  ctx.restore();
+}
+function laneX(lane) { return [225, 640, 1055][lane]; }
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0b0e1f'); g.addColorStop(0.55, '#121733'); g.addColorStop(1, '#1a1430');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // stars + distant lanterns (deterministic)
+  const sr = mulberry(42);
+  for (let i = 0; i < 130; i++) {
+    ctx.fillStyle = `rgba(255,244,214,${0.25 + sr() * 0.6})`;
+    ctx.beginPath(); ctx.arc(sr() * W, sr() * 430, sr() * 1.6 + 0.4, 0, 7); ctx.fill();
+  }
+  for (let i = 0; i < 14; i++) {
+    lantern(40 + sr() * (W - 80), 30 + sr() * 300, 7 + sr() * 9, 2, pick2(sr));
+  }
+  // table felt
+  const tg = ctx.createRadialGradient(640, 430, 80, 640, 430, 760);
+  tg.addColorStop(0, 'rgba(58,44,92,0.55)'); tg.addColorStop(1, 'rgba(10,12,28,0)');
+  ctx.fillStyle = tg; ctx.fillRect(0, 90, W, H - 90);
+}
+function pick2(sr) { return ['#ffb347', '#ff7a3c', '#c99aff', '#3cb6ff'][Math.floor(sr() * 4)]; }
+
+// ---------- battle screen ----------
+function drawBattle() {
+  const foe = G.foe || DUELISTS[0];
+  // --- foe strip ---
+  panel(16, 12, 1248, 92);
+  spiritPortrait(foe.suit, 66, 56, 34, foe.idx);
+  txt(foe.name + (foe.boss ? '  ★ BOSS' : ''), 116, 34, 21, '#fff6dd', 'left', 800);
+  suitIcon(foe.suit, 122, 62, 10);
+  txt(`${foe.suit.name} duelist`, 140, 62, 13, foe.suit.color, 'left', 700);
+  lifeBar(116, 74, 300, G.foeHp, G.foeMaxHp, '#e05252');
+  statusChips(G.fStatus, 430, 36);
+  // opponent hand: backs + count (revealed count with Archive Key)
+  txt("OPPONENT'S HAND", 742, 28, 12, '#b9c2e0', 'center', 800);
+  const bw = 52, bh = 72, n = G.foeHand;
+  const totalW = n ? bw + (n - 1) * 30 : 0;
+  for (let i = 0; i < n; i++) {
+    drawCardBack(742 - totalW / 2 + i * 30, 38, bw, bh, foe.suit.color, (i - (n - 1) / 2) * 0.045);
+  }
+  rr(742 - 62, 84, 124, 22, 11); ctx.fillStyle = '#0d1122'; ctx.fill();
+  ctx.strokeStyle = foe.suit.color; ctx.stroke();
+  txt(`${n} cards in hand`, 742, 95, 13, '#fff6dd', 'center', 800);
+  // right: mode / turn / piles
+  txt(`${G.mode.toUpperCase()}${G.mode === 'campaign' ? ` · DUEL ${G.node + 1}/12` : G.mode === 'puzzle' ? ` ${G.puzzleIdx + 1}/12` : ` · STREAK ${G.streak}`}`,
+    1240, 30, 14, '#ffd76b', 'right', 800);
+  txt(`Turn ${G.turn}`, 1240, 54, 20, '#fff6dd', 'right', 800);
+  txt(`Deck ${G.drawPile.length} · Discard ${G.discard.length} · Exhaust ${G.exhausted.length}`,
+    1240, 80, 13, '#b9c2e0', 'right', 600);
+
+  // --- three lantern lanes ---
+  for (let lane = 0; lane < 3; lane++) {
+    const cx = laneX(lane), x = cx - 195, y = 116, w = 390, h = 292;
+    const light = G.light[lane];
+    const flash = G.flashLane === lane && G.flashT > 0;
+    // lane glow by light level
+    if (light > 0) {
+      const g = ctx.createRadialGradient(cx, y + 130, 10, cx, y + 130, 300);
+      g.addColorStop(0, `rgba(255,178,84,${0.10 + light * 0.07})`); g.addColorStop(1, 'rgba(255,178,84,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - 20, y - 10, w + 40, h + 30);
+    }
+    panel(x, y, w, h, light === 0 ? 'rgba(10,12,26,0.94)' : 'rgba(24,22,44,0.92)',
+      flash ? '#ffd76b' : G.sel >= 0 ? '#c9a24d' : '#4a5578');
+    if (G.sel >= 0) hit(x, y, w, h, () => playCard(G.sel, lane), `lane ${lane}`);
+    lantern(cx - 150, y + 42, 21, light);
+    txt(LANES[lane].toUpperCase(), cx - 118, y + 32, 17, light === 0 ? '#8d97bb' : '#ffe3ae', 'left', 800);
+    txt(light === 0 ? 'DARK — foes +2 ATK, block halved'
+      : light === 3 ? 'BLAZING — strikes +3' : `Light ${light} — strikes +${light}`,
+      cx - 118, y + 54, 12.5, light === 0 ? '#ff9a8a' : '#b9c2e0', 'left', 600);
+    // light pips 0-3
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.arc(cx + 88 + i * 28, y + 40, 11, 0, 7);
+      ctx.fillStyle = i < light ? '#ffb347' : '#232946'; ctx.fill();
+      ctx.strokeStyle = i < light ? '#ffe3ae' : '#4a5578'; ctx.lineWidth = 1.6; ctx.stroke();
+      if (i < light) { ctx.fillStyle = '#fff3d0'; ctx.beginPath(); ctx.arc(cx + 88 + i * 28, y + 40, 4.5, 0, 7); ctx.fill(); }
+    }
+    txt(`LIGHT ${light}/3`, cx + 116, y + 62, 11, '#b9c2e0', 'center', 800);
+    txt(['Q', 'W', 'E'][lane], x + w - 20, y + 26, 15, '#8d97bb', 'center', 900);
+    // intent spirit card face-up in the lane
+    const s = G.intents[lane];
+    if (s) {
+      const iw = 168, ih = 196, ix = cx - iw / 2, iy = y + 78;
+      rr(ix + 3, iy + 5, iw, ih, 12); ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();
+      const grad = ctx.createLinearGradient(ix, iy, ix, iy + ih);
+      grad.addColorStop(0, '#33203a'); grad.addColorStop(1, s.suit.dark);
+      rr(ix, iy, iw, ih, 12); ctx.fillStyle = grad; ctx.fill();
+      ctx.strokeStyle = '#e05252'; ctx.lineWidth = 2.2; ctx.stroke();
+      txt('INTENT — WILL STRIKE', cx, iy + 16, 10.5, '#ff9a8a', 'center', 800);
+      spiritPortrait(s.suit, cx, iy + 64, 34, lane + s.name.length);
+      txt(s.name, cx, iy + 114, 16, '#fff6dd', 'center', 800);
+      suitIcon(s.suit, cx - 44, iy + 134, 9);
+      txt(`${s.suit.name} spirit`, cx + 8, iy + 134, 12, s.suit.color, 'center', 700);
+      // HP and ATK badges, big numerals
+      const effAtk = Math.max(0, s.atk + (light === 0 && !relicFx('nightLens') ? 2 : 0)
+        - (G.fStatus.frost > 0 ? 2 : 0) - (G.fStatus.weak > 0 ? 2 : 0));
+      rr(ix + 10, iy + ih - 42, 68, 34, 9); ctx.fillStyle = '#5c1a1a'; ctx.fill();
+      ctx.strokeStyle = '#ff8a6b'; ctx.stroke();
+      txt(`${s.hp} HP`, ix + 44, iy + ih - 25, 17, '#ffd9d0', 'center', 900);
+      rr(ix + iw - 78, iy + ih - 42, 68, 34, 9); ctx.fillStyle = '#4d3205'; ctx.fill();
+      ctx.strokeStyle = '#ffb347'; ctx.stroke();
+      txt(`${effAtk} ATK`, ix + iw - 44, iy + ih - 25, 17, '#ffe3ae', 'center', 900);
+      // hp bar
+      rr(ix + 10, iy + ih - 52, iw - 20, 6, 3); ctx.fillStyle = '#141830'; ctx.fill();
+      rr(ix + 10, iy + ih - 52, (iw - 20) * clamp(s.hp / s.maxHp, 0, 1), 6, 3);
+      ctx.fillStyle = '#e05252'; ctx.fill();
+    } else {
+      txt('— lane clear —', cx, y + 170, 17, '#6b7595', 'center', 700);
+      txt('Strikes here hit the duelist directly.', cx, y + 196, 12.5, '#6b7595', 'center', 500);
+      lantern(cx, y + 130, 16, light);
+    }
+    // cards you have played into this lane this duel
+    const played = G.lanesPlayed[lane];
+    if (played.length) {
+      txt(`Your cards here: ${played.length}`, x + 16, y + h - 16, 12, '#b9c2e0', 'left', 600);
+      played.slice(-5).forEach((id, i) => {
+        drawCardBack(x + w - 34 - i * 20, y + h - 40, 28, 38, cardById(id).suit.color, 0);
+      });
+    }
+  }
+
+  // --- player strip ---
+  panel(16, 418, 1248, 84);
+  spiritPortrait(SUITS[0], 62, 458, 30, 1);
+  txt('You — Lantern Keeper', 108, 438, 17, '#fff6dd', 'left', 800);
+  lifeBar(108, 454, 270, G.playerHp, G.playerMaxHp, '#4db36b');
+  statusChips(G.pStatus, 108, 490);
+  // block shield
+  ctx.save(); ctx.translate(428, 452);
+  ctx.fillStyle = G.block > 0 ? '#3c6ea8' : '#232946';
+  ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(20, -16); ctx.lineTo(20, 6);
+  ctx.quadraticCurveTo(20, 22, 0, 28); ctx.quadraticCurveTo(-20, 22, -20, 6);
+  ctx.lineTo(-20, -16); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#9fd0ff'; ctx.lineWidth = 2; ctx.stroke();
+  txt(String(G.block), 0, 2, 20, '#ffffff', 'center', 900);
+  ctx.restore();
+  txt('BLOCK', 428, 490, 11, '#9fd0ff', 'center', 800);
+  // energy (ember) orbs
+  txt('EMBER (ENERGY)', 540, 434, 11, '#ffc46b', 'left', 800);
+  for (let i = 0; i < Math.max(G.maxEnergy, G.energy); i++) {
+    const ex = 556 + i * 38;
+    ctx.beginPath(); ctx.arc(ex, 462, 15, 0, 7);
+    ctx.fillStyle = i < G.energy ? '#ff9a3c' : '#232946'; ctx.fill();
+    ctx.strokeStyle = i < G.energy ? '#ffe3ae' : '#4a5578'; ctx.lineWidth = 2; ctx.stroke();
+    if (i < G.energy) { ctx.fillStyle = '#fff3d0'; ctx.beginPath(); ctx.arc(ex, 462, 6, 0, 7); ctx.fill(); }
+  }
+  txt(`${G.energy} / ${G.maxEnergy}`, 556 + Math.max(G.maxEnergy, G.energy) * 38 + 6, 462, 16, '#ffe3ae', 'left', 800);
+  // relics owned
+  txt(`RELICS ${G.relics.length}/48`, 760, 434, 11, '#c99aff', 'left', 800);
+  G.relics.slice(0, 8).forEach((id, i) => {
+    const rx = 776 + i * 34;
+    ctx.beginPath(); ctx.arc(rx, 462, 14, 0, 7);
+    ctx.fillStyle = '#2b2140'; ctx.fill(); ctx.strokeStyle = '#c99aff'; ctx.lineWidth = 1.6; ctx.stroke();
+    lantern(rx, 462, 8, 2, '#c99aff');
+  });
+  if (!G.relics.length) txt('none yet — win duels to earn them', 760, 462, 12.5, '#8d97bb', 'left', 500);
+  // log (last two lines)
+  txt((G.log[0] || '').slice(0, 54), 752, 490, 11.5, '#b9c2e0', 'left', 500);
+  button(1086, 432, 162, 56, 'END TURN  ⏎', () => endTurn(), '#ffb347', 18);
+  txt('Space', 1167, 496, 11, '#8d97bb', 'center', 600);
+
+  // --- player hand, fanned and readable ---
+  const hand = G.hand, cw = 172, ch = 234;
+  const spacing = hand.length <= 1 ? 0 : Math.min(178, (W - 220) / Math.max(1, hand.length - 1));
+  const startX = 640 - (spacing * (hand.length - 1)) / 2 - cw / 2;
+  txt('YOUR HAND — keys 1–7 select, Q/W/E play into a lane (or click card, then lane)',
+    640, 516, 13, '#b9c2e0', 'center', 700);
+  hand.forEach((id, i) => {
+    const card = cardById(id);
+    const sel = G.sel === i, hov = G.hover === i;
+    const x = startX + i * spacing;
+    const y = 528 - (sel ? 28 : hov ? 12 : 0) + Math.abs(i - (hand.length - 1) / 2) * 5;
+    const angle = (i - (hand.length - 1) / 2) * 0.028;
+    drawCardFace(card, x, y, cw, ch, {
+      selected: sel, angle, keyLabel: String(i + 1),
+      affordable: cardCost(card) <= G.energy,
+    });
+    hit(x, y, cw, ch, () => {
+      if (G.sel === i) { /* second click: play into brightest lane */ playCard(i, G.light.indexOf(Math.max(...G.light))); }
+      else { G.sel = i; sfx.select(); say(`${card.name}: ${card.text} Press Q, W or E for a lane.`); }
+    }, `hand ${i}`);
+  });
+  if (!hand.length) txt('Hand empty — end the turn to draw again.', 640, 640, 18, '#8d97bb', 'center', 600);
+  if (G.screen === 'battle' && G.sel >= 0 && hand[G.sel] != null) {
+    const c = cardById(hand[G.sel]);
+    txt(`Selected: ${c.name} (cost ${cardCost(c)}) → Q West · W Heart · E East. Playing it lights that lane, darkens the rest.`,
+      640, 784, 14, '#ffd76b', 'center', 700);
+  }
+}
+
+// ---------- title ----------
+function drawTitle() {
+  drawBattle(); // live table behind the title
+  ctx.fillStyle = 'rgba(7,9,20,0.72)'; ctx.fillRect(0, 0, W, H);
+  panel(240, 60, 800, 648, 'rgba(13,16,34,0.96)', '#c9a24d');
+  lantern(360, 176, 34, 3); lantern(920, 176, 34, 3); lantern(640, 150, 26, 2, '#c99aff');
+  txt('LANTERNFALL', 640, 196, 64, '#ffd76b', 'center', 900);
+  txt('D U E L S', 640, 248, 34, '#fff6dd', 'center', 800);
+  wrap('Every card you play lights its lane and darkens the others — strike from the light, guard the dark.',
+    640, 292, 680, 19, '#e8e2d0', 25, 'center', 600);
+  // volume strip
+  const vol = [['360', 'cards in the catalogue', '6 suits × 10 roles × 6 tiers'],
+    ['24', 'duelists', '12 campaign nodes · 3 bosses'],
+    ['48', 'relics', 'each bends one rule'],
+    ['5', 'modes', 'five ways to duel']];
+  vol.forEach(([big, label, sub], i) => {
+    const x = 272 + i * 188;
+    rr(x, 330, 176, 96, 12); ctx.fillStyle = '#171c33'; ctx.fill();
+    ctx.strokeStyle = '#4a5578'; ctx.stroke();
+    txt(big, x + 88, 362, 38, '#ffb347', 'center', 900);
+    txt(label, x + 88, 392, 13.5, '#fff6dd', 'center', 700);
+    wrap(sub, x + 88, 410, 164, 11, '#8d97bb', 13, 'center', 500);
+  });
+  const modes = [
+    ['▶  CAMPAIGN — 12 duels (Enter)', () => { newRun('campaign', 20261218); startDuel(CAMPAIGN_NODES[0]); }],
+    ['DRAFT GAUNTLET (G)', () => startGauntletDraft()],
+    ['ENDLESS NIGHT (N)', () => { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 11)); }],
+    ['PUZZLE DUELS ×12 (P)', () => { G.screen = 'puzzles'; }],
+    ['DAILY SEED (D)', () => { const d = new Date(); const seed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); newRun('daily', seed); startDuel(seed % 12); }],
+    ['MAP + COLLECTION (C)', () => { G.screen = 'campaign'; }],
+  ];
+  modes.forEach(([label, fn], i) => {
+    const col = i % 3, row = Math.floor(i / 3);
+    button(292 + col * 238, 446 + row * 52, 228, 42, label.replace('▶  ', ''), fn, i === 0 ? '#ffd76b' : '#8d97bb', 13.5);
+  });
+  txt('Keys 1–7 select a card · Q/W/E play into West/Heart/East lane · Space end turn · H help · M mute',
+    640, 572, 14, '#b9c2e0', 'center', 600);
+  // suit legend
+  SUITS.forEach((s, i) => {
+    const x = 352 + i * 116;
+    suitIcon(s, x, 606, 13);
+    txt(s.name, x, 630, 13, s.color, 'center', 800);
+  });
+  txt('Ember burns · Tide frosts · Thorn poisons · Gale draws · Stone wards · Moon weakens',
+    640, 658, 13, '#8d97bb', 'center', 500);
+  txt('Opponent hand shown as backs with count · intent spirits face-up with HP/ATK · both life totals always visible',
+    640, 686, 13, '#6b7595', 'center', 500);
+}
+
+// ---------- campaign map + collection ----------
+function drawCampaign() {
+  txt('CAMPAIGN — THE LONG NIGHT ROAD', 40, 44, 30, '#ffd76b', 'left', 900);
+  txt(`${G.campaignDone}/12 duels won · deck ${G.deck.length || 20} cards · relics ${G.relics.length}/48 · life ${G.playerHp}/${G.playerMaxHp}`,
+    40, 76, 15, '#b9c2e0', 'left', 600);
+  panel(32, 96, 700, 560);
+  // winding path of 12 nodes
+  const pos = CAMPAIGN_NODES.map((_, i) => {
+    const col = i % 4, row = Math.floor(i / 4);
+    const x = row % 2 === 0 ? 140 + col * 160 : 620 - col * 160;
+    return [x, 178 + row * 162];
+  });
+  ctx.strokeStyle = '#4a5578'; ctx.lineWidth = 3; ctx.setLineDash([8, 8]);
+  ctx.beginPath(); pos.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+  ctx.setLineDash([]);
+  CAMPAIGN_NODES.forEach((dIdx, i) => {
+    const [x, y] = pos[i], d = DUELISTS[dIdx];
+    const done = i < G.campaignDone, current = i === G.campaignDone;
+    lantern(x, y - 34, d.boss ? 24 : 17, done ? 3 : current ? 2 : 0, d.suit.color);
+    ctx.beginPath(); ctx.arc(x, y + 22, d.boss ? 30 : 25, 0, 7);
+    ctx.fillStyle = done ? '#2c4d2c' : current ? '#4d3a05' : '#171c33'; ctx.fill();
+    ctx.strokeStyle = d.boss ? '#e05252' : current ? '#ffd76b' : '#4a5578';
+    ctx.lineWidth = current ? 3 : 2; ctx.stroke();
+    txt(done ? '✓' : String(i + 1), x, y + 22, 20, '#fff6dd', 'center', 900);
+    txt(d.name, x, y + 62, 13, d.boss ? '#ff9a8a' : '#f2ead8', 'center', 700);
+    txt(`${d.baseHp} LIFE${d.boss ? ' · BOSS' : ''}`, x, y + 80, 11, '#8d97bb', 'center', 700);
+    hit(x - 55, y - 62, 110, 150, () => {
+      if (!G.deck.length) newRun('campaign', 20261218);
+      G.mode = 'campaign'; G.node = i;
+      if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
+      startDuel(dIdx);
+    }, `node ${i}`);
+  });
+  txt('Click a node to duel. Bosses at nodes 7, 9 and 12. Win to draft a card; every other win grants a relic.',
+    382, 632, 13, '#8d97bb', 'center', 500);
+  // right column: collection volume + duelists + relics
+  panel(748, 96, 500, 252);
+  txt('COLLECTION — 360 CARDS', 772, 122, 19, '#ffd76b', 'left', 800);
+  txt('6 suits × 10 roles × 6 tiers (Spark → Eternal)', 772, 146, 13, '#b9c2e0', 'left', 600);
+  SUITS.forEach((s, i) => {
+    const y = 174 + i * 28;
+    suitIcon(s, 786, y, 11);
+    txt(s.name, 806, y, 14, s.color, 'left', 800);
+    txt('60 cards', 880, y, 13, '#f2ead8', 'left', 600);
+    txt(s.flavor, 958, y, 12, '#8d97bb', 'left', 500);
+  });
+  txt('Roles: Striker·Guardian·Hexer·Mender·Swiftwing·Warden·Duelist·Sage·Pyre·Colossus', 772, 334, 11, '#6b7595', 'left', 500);
+  panel(748, 360, 500, 196);
+  txt('ALL 24 DUELISTS', 772, 384, 19, '#ffd76b', 'left', 800);
+  DUELISTS.forEach((d, i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = 772 + col * 248, y = 408 + row * 12.2;
+    suitIcon(d.suit, x + 7, y, 6);
+    txt(`${i + 1}. ${d.name}${d.boss ? ' ★' : ''}`, x + 20, y, 11, i < 12 ? '#f2ead8' : '#9aa5c4', 'left', 600);
+  });
+  panel(748, 568, 500, 88);
+  txt(`RELICS ${G.relics.length}/48 EARNED`, 772, 592, 16, '#c99aff', 'left', 800);
+  txt(G.relics.length ? G.relics.map(id => RELICS[id].name).join(' · ') : 'First Wick · Twin Flames · Ember Purse · Paper Shield · Moth Charm · Glass Lantern · Darkwood Frame · …',
+    772, 618, 12, '#b9c2e0', 'left', 500);
+  txt('Modes: Campaign · Draft (G) · Endless (N) · Puzzles (P) · Daily (D)',
+    772, 642, 12, '#8d97bb', 'left', 600);
+  button(40, 692, 240, 52, '← TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
+  button(300, 692, 300, 52, 'CONTINUE CAMPAIGN (Enter)', () => {
+    if (!G.deck.length) newRun('campaign', 20261218);
+    G.mode = 'campaign'; G.node = Math.min(G.campaignDone, 11);
+    if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
+    startDuel(CAMPAIGN_NODES[G.node]);
+  });
+  button(620, 692, 300, 52, 'PUZZLE DUELS (P)', () => { G.screen = 'puzzles'; }, '#8d97bb');
+  txt('Statuses: burn · poison · frost · ward · weak · vulnerable — energy, draw / discard / exhaust piles, block that expires.',
+    640, 772, 13, '#6b7595', 'center', 500);
+}
+
+// ---------- victory / defeat ----------
+function drawEnd(won) {
+  drawBattle();
+  ctx.fillStyle = won ? 'rgba(20,26,10,0.78)' : 'rgba(26,8,12,0.82)';
+  ctx.fillRect(0, 0, W, H);
+  lantern(640, 118, 40, won ? 3 : 0, won ? '#ffd76b' : '#5a3a3a');
+  txt(won ? 'VICTORY' : 'DEFEAT', 640, 196, 62, won ? '#ffd76b' : '#ff8a6b', 'center', 900);
+  txt(won ? `${G.foe.name}'s lantern goes dark. Yours burns on.`
+      : `${G.foe.name} snuffs your lantern on turn ${G.turn}. The dark keeps this one.`,
+    640, 240, 18, '#f2ead8', 'center', 600);
+  txt(`Life ${G.playerHp}/${G.playerMaxHp} · duels won ${G.stats.duelsWon} · cards played ${G.stats.played} · damage dealt ${G.stats.damage} · block gained ${G.stats.blocked}`,
+    640, 270, 14, '#b9c2e0', 'center', 600);
+  if (won && G.rewardCards.length) {
+    txt('DRAFT ONE CARD INTO YOUR DECK (click, or keys 1–4):', 640, 306, 16, '#ffe3ae', 'center', 800);
+    const cw = 168, ch = 232, gap = 22;
+    const total = G.rewardCards.length * cw + (G.rewardCards.length - 1) * gap;
+    G.rewardCards.forEach((id, i) => {
+      const x = 640 - total / 2 + i * (cw + gap), y = 330;
+      drawCardFace(cardById(id), x, y, cw, ch, { keyLabel: String(i + 1) });
+      hit(x, y, cw, ch, () => { claimReward(id); nextDuel(); }, `reward ${i}`);
+    });
+    if (G.rewardRelic) {
+      rr(340, 578, 600, 28, 14); ctx.fillStyle = 'rgba(13,16,34,0.92)'; ctx.fill();
+      ctx.strokeStyle = '#c99aff'; ctx.lineWidth = 1.2; ctx.stroke();
+      txt(`Relic earned: ${G.rewardRelic.name} — ${G.rewardRelic.text} (claimed with your draft)`,
+        640, 592, 14, '#c99aff', 'center', 700);
+    }
+    button(390, 620, 240, 52, 'SKIP DRAFT', () => { claimReward(null); nextDuel(); }, '#8d97bb');
+    button(650, 620, 280, 52, G.mode === 'campaign' && G.node >= 11 ? 'FINISH CAMPAIGN →' : 'NEXT DUEL →',
+      () => { claimReward(G.rewardCards[0]); nextDuel(); });
+  } else if (won) {
+    button(490, 420, 300, 56, 'NEXT DUEL →', () => nextDuel());
+  } else {
+    txt(G.mode === 'puzzle' ? PUZZLES[G.puzzleIdx].hint : 'Tip: light a lane BEFORE striking from it; guard from lit lanes so block is not halved.',
+      640, 330, 16, '#ffe3ae', 'center', 600);
+    button(340, 400, 280, 56, 'RETRY DUEL (R)', () => {
+      G.playerHp = G.playerMaxHp;
+      if (G.mode === 'puzzle') startPuzzle(G.puzzleIdx);
+      else startDuel(G.foe.idx);
+    });
+    button(660, 400, 280, 56, 'CAMPAIGN MAP (C)', () => { G.screen = 'campaign'; }, '#8d97bb');
+    button(490, 478, 300, 52, 'TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
+  }
+  if (won) button(490, 692, 300, 48, 'CAMPAIGN MAP (C)', () => { G.screen = 'campaign'; }, '#8d97bb');
+}
+
+// ---------- draft gauntlet ----------
+function drawDraft() {
+  txt('DRAFT GAUNTLET', 640, 70, 44, '#ffd76b', 'center', 900);
+  txt(`Pick ${G.draftPicks + 1} of 12 — choose one card (click or 1–3). Deck so far: ${G.deck.length} cards.`,
+    640, 112, 17, '#f2ead8', 'center', 600);
+  const cw = 196, ch = 272, gap = 36;
+  const total = 3 * cw + 2 * gap;
+  G.draftPool.forEach((id, i) => {
+    const x = 640 - total / 2 + i * (cw + gap), y = 160;
+    drawCardFace(cardById(id), x, y, cw, ch, { keyLabel: String(i + 1) });
+    hit(x, y, cw, ch, () => draftPick(id), `draft ${i}`);
+  });
+  // deck composition summary
+  const bySuit = SUITS.map(s => G.deck.filter(id => cardById(id).suit === s).length);
+  txt('Deck by suit: ' + SUITS.map((s, i) => `${s.name} ${bySuit[i]}`).join(' · '),
+    640, 492, 15, '#b9c2e0', 'center', 600);
+  wrap('A balanced draft lights lanes and guards the dark: strikers to finish, guardians and wardens to survive intent spirits, a hexer or two for burn/poison/frost, sages to keep cards flowing.',
+    640, 532, 820, 15, '#8d97bb', 21, 'center', 500);
+  button(490, 620, 300, 52, 'TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
+}
+function draftPick(id) {
+  G.deck.push(id); G.draftPicks++; sfx.play();
+  logLine(`Drafted ${cardById(id).name}.`);
+  if (G.draftPicks >= 12) {
+    say('Draft complete: 12 cards. First gauntlet duel begins.');
+    startDuel(ri(0, 11));
+  } else {
+    const cap = 2 + Math.floor(G.draftPicks / 3);
+    G.draftPool = [randomCardId(1, cap), randomCardId(1, cap + 1), randomCardId(2, cap + 1)];
+  }
+}
+
+// ---------- puzzles list / help ----------
+function drawPuzzles() {
+  txt('PUZZLE DUELS — WIN THIS TURN', 640, 62, 38, '#ffd76b', 'center', 900);
+  txt(`${G.puzzlesDone}/12 solved. Fixed hand, fixed lantern light: find the lethal line.`,
+    640, 100, 16, '#f2ead8', 'center', 600);
+  PUZZLES.forEach((p, i) => {
+    const col = i % 3, row = Math.floor(i / 3);
+    const x = 120 + col * 360, y = 140 + row * 128;
+    panel(x, y, 330, 108, i < G.puzzlesDone ? 'rgba(24,44,28,0.94)' : 'rgba(16,20,38,0.94)',
+      i < G.puzzlesDone ? '#4db36b' : '#4a5578');
+    lantern(x + 42, y + 48, 20, p.light[1]);
+    txt(p.name, x + 78, y + 32, 16, '#fff6dd', 'left', 800);
+    txt(`Foe ${p.foeHp} LIFE · ${p.energy} ember · light ${p.light.join('/')}${i < G.puzzlesDone ? ' · SOLVED ✓' : ''}`,
+      x + 78, y + 58, 13, '#b9c2e0', 'left', 600);
+    txt('Click to attempt', x + 78, y + 82, 12, '#8d97bb', 'left', 500);
+    hit(x, y, 330, 108, () => { if (!G.deck.length) newRun('puzzle', 777); startPuzzle(i); }, `puzzle ${i}`);
+  });
+  button(490, 692, 300, 52, 'TITLE (Esc)', () => { G.screen = 'title'; }, '#8d97bb');
+}
+function drawHelp() {
+  panel(240, 70, 800, 660, 'rgba(13,16,34,0.97)', '#c9a24d');
+  txt('HOW TO DUEL', 640, 112, 36, '#ffd76b', 'center', 900);
+  const lines = [
+    ['The hook', 'Every card you play lights its lane (+1, max 3) and darkens the other two (−1, min 0).'],
+    ['Strike from light', 'Attack damage gains +light of its lane. A blazing lane (3) adds +3 to every strike.'],
+    ['Guard the dark', 'Block gained in a dark lane (light 0) is halved. Intent spirits in dark lanes hit +2 harder.'],
+    ['Intent spirits', 'Face-up in each lane with HP/ATK. Your strikes hit the spirit first; overflow hits the duelist.'],
+    ['Opponent hand', 'Shown as card backs with a count. They play refills into empty lanes each turn, then draw 2.'],
+    ['Energy & piles', '3 ember per turn. Draw 5, discard what you play, exhaust removes Pyre/Colossus cards. Block expires.'],
+    ['Statuses', 'Burn/poison tick on the duelist, frost/weak soften intent ATK, vulnerable +50% damage, ward negates a hit.'],
+    ['Controls', '1–7 select card · Q/W/E play into West/Heart/East · Space end turn · C map/collection · M mute · R retry.'],
+    ['Modes', 'Campaign 12 duels + draft/relic rewards · Draft Gauntlet · Endless Night · 12 Puzzle Duels · Daily seed.'],
+    ['Content', '360 cards (6 suits × 10 roles × 6 tiers) · 24 duelists · 48 relics. All art/sound synthesized in code.'],
+  ];
+  lines.forEach(([head, body], i) => {
+    const y = 162 + i * 52;
+    txt(head, 290, y, 16, '#ffb347', 'left', 800);
+    wrap(body, 480, y - 8, 520, 14.5, '#e8e2d0', 19, 'left', 500);
+  });
+  button(490, 652, 300, 52, 'CLOSE (Esc)', () => { G.screen = G.foe && G.foeHp > 0 && G.playerHp > 0 ? 'battle' : 'title'; }, '#8d97bb');
+}
+
+// ---------- deterministic screenshot presets (?shot=) ----------
+function presetBattle() {
+  newRun('campaign', 20261218);
+  G.node = 2; G.campaignDone = 2;
+  G.relics = [0, 5, 7, 13];
+  G.playerMaxHp = 78; G.playerHp = 57;
+  G.deck = starterDeck().concat([randomCardId(2, 3), randomCardId(2, 3), randomCardId(3, 3), randomCardId(1, 2)]);
+  startDuel(CAMPAIGN_NODES[2]);
+  // Compose a readable mid-battle: turn 3, one lane blazing, one dark.
+  G.turn = 3; G.energy = 2; G.maxEnergy = 3; G.block = 9;
+  G.light = [3, 1, 0];
+  G.foeHp = 31; G.foeMaxHp = 46; G.foeHand = 5;
+  G.fStatus = { burn: 3, poison: 2, frost: 0, weak: 1, vuln: 0 };
+  G.pStatus = { ward: 1 };
+  G.intents = [
+    { name: 'Thorn Imp', suit: SUITS[2], lane: 0, hp: 7, maxHp: 14, atk: 6 },
+    { name: 'Bell Ghost', suit: SUITS[5], lane: 1, hp: 12, maxHp: 12, atk: 8 },
+    { name: 'Fog Hound', suit: SUITS[1], lane: 2, hp: 9, maxHp: 16, atk: 7 },
+  ];
+  G.hand = [
+    0 * 60 + 0 * 6 + 2,  // Ember Striker tier 3, cost 2
+    4 * 60 + 1 * 6 + 1,  // Stone Guardian tier 2, cost 1
+    2 * 60 + 2 * 6 + 2,  // Thorn Hexer tier 3
+    3 * 60 + 4 * 6 + 1,  // Gale Swiftwing tier 2
+    5 * 60 + 6 * 6 + 2,  // Moon Duelist tier 3
+    1 * 60 + 3 * 6 + 1,  // Tide Mender tier 2
+  ];
+  G.drawPile = G.deck.slice(0, 11); G.discard = G.deck.slice(11, 16); G.exhausted = [G.deck[16]];
+  G.lanesPlayed = [[0 * 60 + 0 * 6 + 0], [3 * 60 + 4 * 6 + 0, 5 * 60 + 7 * 6 + 0], []];
+  G.sel = 0;
+  G.log = ['Ashen Striker selected — Q: blazing West (+3).',
+    'Burn will deal 3 to Old Briar at end of turn.'];
+  G.screen = 'battle'; G.msgT = 0;
+}
+function applyShot(shot) {
+  if (shot === 'title') { presetBattle(); G.screen = 'title'; }
+  else if (shot === 'battle') { presetBattle(); }
+  else if (shot === 'campaign') {
+    presetBattle();
+    G.campaignDone = 5; G.node = 5; G.playerHp = 64; G.playerMaxHp = 78;
+    G.screen = 'campaign';
+  } else if (shot === 'victory') {
+    presetBattle();
+    G.foeHp = 0; G.stats = { played: 14, damage: 63, blocked: 28, duelsWon: 3 };
+    G.rewardCards = [0 * 60 + 9 * 6 + 3, 1 * 60 + 5 * 6 + 3, 5 * 60 + 8 * 6 + 2];
+    G.rewardRelic = RELICS[5];
+    G.screen = 'victory';
+  } else if (shot === 'defeat') {
+    presetBattle(); G.playerHp = 0; G.screen = 'defeat';
+  }
+}
+
+// ---------- input ----------
+function toGame(e) {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left - viewOx) / viewScale, (e.clientY - r.top - viewOy) / viewScale];
+}
+canvas.addEventListener('mousemove', e => {
+  const [x, y] = toGame(e); G.mouseX = x; G.mouseY = y;
+  G.hover = -1;
+  for (const hb of hitboxes) {
+    if (x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h && hb.label.startsWith('hand ')) {
+      G.hover = Number(hb.label.slice(5));
+    }
+  }
+});
+canvas.addEventListener('click', e => {
+  const [x, y] = toGame(e); G.mouseX = x; G.mouseY = y;
+  for (let i = hitboxes.length - 1; i >= 0; i--) {
+    const hb = hitboxes[i];
+    if (x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h) { hb.fn(); return; }
+  }
+  if (G.screen === 'title') { newRun('campaign', 20261218); startDuel(CAMPAIGN_NODES[0]); }
+});
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === ' ') e.preventDefault();
+  if (k === 'm') { muted = !muted; say(muted ? 'Sound off.' : 'Sound on.'); return; }
+  if (G.screen === 'title') {
+    if (k === 'enter') { newRun('campaign', 20261218); startDuel(CAMPAIGN_NODES[0]); }
+    else if (k === 'g') startGauntletDraft();
+    else if (k === 'n') { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 11)); }
+    else if (k === 'p') G.screen = 'puzzles';
+    else if (k === 'd') { const d = new Date(); const seed = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); newRun('daily', seed); startDuel(seed % 12); }
+    else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'h') G.screen = 'help';
+    return;
+  }
+  if (G.screen === 'battle') {
+    if (k >= '1' && k <= '7') {
+      const i = Number(k) - 1;
+      if (i < G.hand.length) {
+        G.sel = i; sfx.select();
+        const c = cardById(G.hand[i]);
+        say(`${c.name}: ${c.text} Press Q, W or E for a lane.`);
+      }
+    } else if (k === 'q' || k === 'w' || k === 'e') {
+      if (G.sel >= 0) playCard(G.sel, 'qwe'.indexOf(k));
+      else say('Select a card first (keys 1–7 or click).');
+    } else if (k === ' ' || k === 'enter') endTurn();
+    else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'h') G.screen = 'help';
+    else if (k === 'escape') G.screen = 'title';
+    else if (k === 'r') { G.playerHp = G.playerMaxHp; startDuel(G.foe.idx); }
+    return;
+  }
+  if (G.screen === 'victory') {
+    if (k >= '1' && k <= '4') {
+      const id = G.rewardCards[Number(k) - 1];
+      if (id != null) { claimReward(id); nextDuel(); }
+    } else if (k === 'enter' || k === ' ') { claimReward(G.rewardCards[0] ?? null); nextDuel(); }
+    else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'escape') G.screen = 'title';
+    return;
+  }
+  if (G.screen === 'defeat') {
+    if (k === 'r' || k === 'enter') {
+      G.playerHp = G.playerMaxHp;
+      if (G.mode === 'puzzle') startPuzzle(G.puzzleIdx); else startDuel(G.foe.idx);
+    } else if (k === 'c') G.screen = 'campaign';
+    else if (k === 'escape') G.screen = 'title';
+    return;
+  }
+  if (G.screen === 'draft') {
+    if (k >= '1' && k <= '3') draftPick(G.draftPool[Number(k) - 1]);
+    else if (k === 'escape') G.screen = 'title';
+    return;
+  }
+  if (G.screen === 'campaign') {
+    if (k === 'escape') G.screen = 'title';
+    else if (k === 'p') G.screen = 'puzzles';
+    else if (k === 'g') startGauntletDraft();
+    else if (k === 'n') { newRun('endless', (Date.now() % 100000) | 0); startDuel(ri(0, 11)); }
+    else if (k === 'enter') {
+      if (!G.deck.length) newRun('campaign', 20261218);
+      G.mode = 'campaign'; G.node = Math.min(G.campaignDone, 11);
+      if (G.playerHp <= 0) G.playerHp = G.playerMaxHp;
+      startDuel(CAMPAIGN_NODES[G.node]);
+    }
+    return;
+  }
+  if (G.screen === 'puzzles' || G.screen === 'help') {
+    if (k === 'escape') G.screen = 'title';
+    return;
+  }
+});
+
+// ---------- main loop ----------
+let lastT = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  if (G.flashT > 0) G.flashT -= dt;
+  if (G.msgT > 0) G.msgT -= dt;
+  G.floaters = G.floaters.filter(f => (f.t += dt) < 1.3);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#07091a'; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  ctx.translate(viewOx, viewOy); ctx.scale(viewScale, viewScale);
+  if (G.shake > 0) {
+    ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+    G.shake = Math.max(0, G.shake - dt * 26);
+  }
+  hitboxes = [];
+  drawBackground();
+  if (G.screen === 'title') drawTitle();
+  else if (G.screen === 'battle') drawBattle();
+  else if (G.screen === 'campaign') drawCampaign();
+  else if (G.screen === 'victory') drawEnd(true);
+  else if (G.screen === 'defeat') drawEnd(false);
+  else if (G.screen === 'draft') drawDraft();
+  else if (G.screen === 'puzzles') drawPuzzles();
+  else if (G.screen === 'help') { if (G.foe) drawBattle(); drawHelp(); }
+  // floating combat text
+  for (const f of G.floaters) {
+    ctx.globalAlpha = 1 - f.t / 1.3;
+    txt(f.text, f.x, f.y - f.t * 44, 22, f.color, 'center', 900);
+    ctx.globalAlpha = 1;
+  }
+  if (G.msg && G.msgT > 0 && G.screen === 'battle') {
+    ctx.font = '600 14px Georgia, serif';
+    const w = Math.min(1100, ctx.measureText(G.msg).width + 36);
+    rr(640 - w / 2, 108 - 34, w, 30, 15);
+    ctx.fillStyle = 'rgba(13,16,34,0.88)'; ctx.fill();
+    ctx.strokeStyle = '#c9a24d'; ctx.lineWidth = 1.2; ctx.stroke();
+    txt(G.msg, 640, 89, 14, '#ffe3ae', 'center', 600);
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- boot + test probe ----------
+const params = new URLSearchParams(location.search);
+const shot = params.get('shot');
+if (shot) applyShot(shot);
+else { presetBattle(); G.screen = 'title'; }
+window.__card = () => ({
+  screen: G.screen, mode: G.mode, turn: G.turn,
+  playerHp: G.playerHp, playerMaxHp: G.playerMaxHp, block: G.block,
+  energy: G.energy, foeHp: G.foeHp, foeMaxHp: G.foeMaxHp,
+  foeName: G.foe ? G.foe.name : null, foeHand: G.foeHand,
+  hand: G.hand.length, handIds: [...G.hand], sel: G.sel,
+  lanesLight: [...G.light],
+  intents: G.intents.map(s => (s ? { name: s.name, hp: s.hp, atk: s.atk } : null)),
+  catalogue: CATALOGUE.length, duelists: DUELISTS.length,
+  relics: RELICS.length, relicsOwned: G.relics.length,
+  campaignNodes: CAMPAIGN_NODES.length, campaignDone: G.campaignDone, node: G.node,
+  puzzles: PUZZLES.length, deck: G.deck.length,
+  drawPile: G.drawPile.length, discard: G.discard.length, exhausted: G.exhausted.length,
+  rewardCards: G.rewardCards.length,
+});
+requestAnimationFrame(frame);
