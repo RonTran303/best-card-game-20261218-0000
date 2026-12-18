@@ -95,6 +95,30 @@ const ROLES = [
   { id: 'colossus', noun: 'Colossus', kind: 'colossus', cost: t => (t <= 2 ? 2 : 3),
     value: t => 9 + t * 4, text: (v, s, t) => `Deal ${v} damage. ${t >= 5 ? 'Gain 8 block. ' : ''}Exhaust.` },
 ];
+// Second wave of roles (v2): ten more ways a lantern card can bend the
+// light/dark economy. Snuffed intent spirits return to your hand as Echoes.
+const ROLES2 = [
+  { id: 'echo', noun: 'Echo Spirit', kind: 'echo', cost: t => 1,
+    value: t => 3 + t * 2, text: (v) => `ECHO: deal ${v} + twice lane light.` },
+  { id: 'leech', noun: 'Leech', kind: 'leech', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 3 + t * 2, text: (v) => `Deal ${v} + lane light. Heal half the damage dealt.` },
+  { id: 'rally', noun: 'Rally', kind: 'rally', cost: t => 1,
+    value: t => 4 + t * 2, text: (v) => `Gain ${v} block. Draw 1 card.` },
+  { id: 'shatter', noun: 'Shatter', kind: 'shatter', cost: t => 2,
+    value: t => 5 + t * 2, text: (v) => `Deal ${v}. DOUBLE in a dark lane.` },
+  { id: 'kindler', noun: 'Kindler', kind: 'kindle', cost: t => 0,
+    value: t => 1 + t, text: (v) => `Gain 1 ember. Heal ${v} life. Exhaust.` },
+  { id: 'thornwall', noun: 'Thornwall', kind: 'thornwall', cost: t => (t <= 3 ? 1 : 2),
+    value: t => 5 + t * 2, text: (v, s, t) => `Gain ${v} block. Apply ${2 + t} poison.` },
+  { id: 'gust', noun: 'Gust', kind: 'gust', cost: t => 1,
+    value: t => 2 + t, text: (v) => `Deal ${v} to EVERY intent spirit. Draw 1.` },
+  { id: 'mirror', noun: 'Mirror Adept', kind: 'mirrorcard', cost: t => 1,
+    value: t => 3 + t * 2, text: (v) => `Deal ${v} + lane light. Gain block equal to twice the light.` },
+  { id: 'oathkeeper', noun: 'Oathkeeper', kind: 'oathcard', cost: t => 1,
+    value: t => 4 + t * 2, text: (v) => `Gain ${v} block. Advance your Oath by 1.` },
+  { id: 'bearer', noun: 'Lanternbearer', kind: 'bearer', cost: t => 1,
+    value: t => 2 + t * 2, text: (v) => `Deal ${v}. Light EVERY lane +1.` },
+];
 const TIER_NAMES = ['Spark', 'Kindled', 'Bright', 'Radiant', 'Blazing', 'Eternal'];
 const CATALOGUE = [];
 for (let si = 0; si < SUITS.length; si++) {
@@ -113,6 +137,49 @@ for (let si = 0; si < SUITS.length; si++) {
         text: role.text(value, suit, tier),
       });
     }
+  }
+}
+// Append the second wave: ids 360..719, so the catalogue doubles to 720
+// cards (6 suits x 20 roles x 6 tiers) without renumbering the first wave.
+for (let si = 0; si < SUITS.length; si++) {
+  for (let ro = 0; ro < ROLES2.length; ro++) {
+    for (let tier = 1; tier <= 6; tier++) {
+      const suit = SUITS[si], role = ROLES2[ro];
+      const value = role.value(tier);
+      CATALOGUE.push({
+        id: 360 + si * 60 + ro * 6 + (tier - 1), suit, role, tier,
+        name: `${suit.adj[tier - 1]} ${role.noun}`,
+        epithet: TIER_NAMES[tier - 1],
+        cost: role.cost(tier), value,
+        kind: role.kind,
+        exhaust: role.kind === 'kindle',
+        text: role.text(value, suit, tier),
+      });
+    }
+  }
+}
+const echoCardId = (suitId, atk) => {
+  const si = Math.max(0, SUITS.findIndex(s => s.id === suitId));
+  const tier = clamp(Math.ceil(atk / 3), 1, 6);
+  return 360 + si * 60 + (tier - 1); // ROLES2[0] is the Echo Spirit
+};
+
+// ---------- 36 Oath contracts: one objective per duel, heal on completion ----------
+const OATH_KINDS = [
+  ['snuff', 'Snuff {n} intent spirits', n => 2 + n],
+  ['blazing', 'Play {n} cards into a blazing lane', n => 1 + n],
+  ['played', 'Play {n} cards this duel', n => 5 + n * 2],
+  ['dark', 'Strike from a dark lane {n} times', n => 1 + n],
+  ['echoes', 'Claim {n} Echoes into your hand', n => 1 + n],
+  ['swift', 'Win by turn {n}', n => 8 - n],
+];
+const OATH_NAMES = ['Wick Oath', 'Dusk Contract', 'Festival Vow', 'Ember Pledge', 'Night Covenant', 'Lantern Promise'];
+const OATHS = [];
+for (let k = 0; k < OATH_KINDS.length; k++) {
+  for (let n = 0; n < 6; n++) {
+    const [kind, tpl, target] = OATH_KINDS[k];
+    OATHS.push({ id: k * 6 + n, kind, name: `${OATH_NAMES[k]} ${['I', 'II', 'III', 'IV', 'V', 'VI'][n]}`,
+      target: target(n), text: tpl.replace('{n}', target(n)) });
   }
 }
 const cardById = id => CATALOGUE[id];
@@ -260,6 +327,8 @@ const G = {
   pStatus: {}, fStatus: {}, log: [], floaters: [], shake: 0, flashLane: -1, flashT: 0,
   rewardCards: [], rewardRelic: null, draftPicks: 0, draftPool: [],
   lastMatchUsed: false, mirrorUsed: false, msg: '', msgT: 0,
+  oath: null, oathProgress: 0, oathDone: false, snuffed: 0, echoesClaimed: 0,
+  blazingPlays: 0, darkStrikes: 0, cardsThisDuel: 0, oathsKept: 0,
   stats: { played: 0, damage: 0, blocked: 0, duelsWon: 0 },
 };
 const LANES = ['West Lantern', 'Heart Lantern', 'East Lantern'];
@@ -314,6 +383,8 @@ function startDuel(duelistIdx, opts = {}) {
   G.pStatus = { ward: relicFx('startWard') };
   G.fStatus = { burn: relicFx('foeBurn'), poison: relicFx('foePoison'), frost: relicFx('foeFrost'), vuln: relicFx('foeVuln') };
   G.lastMatchUsed = false; G.mirrorUsed = false;
+  G.oath = OATHS[ri(0, OATHS.length - 1)]; G.oathProgress = 0; G.oathDone = false;
+  G.snuffed = 0; G.echoesClaimed = 0; G.blazingPlays = 0; G.darkStrikes = 0; G.cardsThisDuel = 0;
   G.drawPile = shuffle([...G.deck]);
   G.hand = []; G.discard = []; G.exhausted = [];
   G.intents = [0, 1, 2].map(l => (l === 1 || rng() < 0.75) ? makeIntent(d, l) : null);
@@ -368,6 +439,21 @@ function cardCost(card) {
   if (card.kind === 'colossus') c -= relicFx('colossusCheap');
   return Math.max(0, c);
 }
+function updateOath() {
+  if (!G.oath || G.oathDone) return;
+  const o = G.oath;
+  G.oathProgress = o.kind === 'snuff' ? G.snuffed
+    : o.kind === 'blazing' ? G.blazingPlays
+    : o.kind === 'played' ? G.cardsThisDuel
+    : o.kind === 'dark' ? G.darkStrikes
+    : o.kind === 'echoes' ? G.echoesClaimed
+    : G.oathProgress; // swift oaths resolve on victory
+  if (o.kind !== 'swift' && G.oathProgress >= o.target) {
+    G.oathDone = true;
+    say(`Oath kept: ${o.text}. Heal 10 on victory.`);
+    logLine(`Oath kept (${o.name}): heal 10 on victory.`);
+  }
+}
 function damageFoe(amount, lane, sourceName) {
   // Intent spirit in the lane soaks damage first; overflow hits the duelist.
   let dmg = amount;
@@ -380,6 +466,16 @@ function damageFoe(amount, lane, sourceName) {
     if (spirit.hp <= 0) {
       logLine(`${spirit.name} snuffed out in ${LANES[lane]}.`);
       G.intents[lane] = null;
+      G.snuffed++;
+      // ECHO: the snuffed spirit returns to your hand as an Echo card.
+      if (G.hand.length < 9 && G.screen === 'battle') {
+        const eid = echoCardId(spirit.suit.id, spirit.atk);
+        G.hand.push(eid); G.echoesClaimed++;
+        floater(laneX(lane), 210, 'ECHO +1', spirit.suit.glow);
+        logLine(`${spirit.name} returns as ${cardById(eid).name} in your hand.`);
+        say(`Echo claimed: ${cardById(eid).name} joins your hand.`);
+      }
+      updateOath();
     }
   }
   if (dmg > 0) {
@@ -416,6 +512,9 @@ function playCard(handIdx, lane) {
   if (cost === 0 && relicFx('freeBlock')) G.block += relicFx('freeBlock');
   const light = G.light[lane];
   const v = card.value;
+  G.cardsThisDuel++;
+  if (light >= 3) G.blazingPlays++;
+  if (light === 0 && ['attack', 'swift', 'duel', 'echo', 'leech', 'shatter', 'mirrorcard', 'bearer'].includes(card.kind)) G.darkStrikes++;
   sfx.play();
   logLine(`Played ${card.name} into ${LANES[lane]} (light ${light}).`);
   switch (card.kind) {
@@ -479,7 +578,72 @@ function playCard(handIdx, lane) {
       if (card.tier >= 5) gainBlock(8, lane);
       break;
     }
+    case 'echo': {
+      const dmg = v + light * 2;
+      damageFoe(dmg, lane, `${card.name} echoes for ${dmg} (value ${v} + twice light ${light}).`);
+      break;
+    }
+    case 'leech': {
+      const dmg = v + light;
+      damageFoe(dmg, lane, `${card.name} drains for ${dmg}.`);
+      const heal = Math.ceil(dmg / 2);
+      G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
+      floater(180, 462, `+${heal} life`, '#8affa8');
+      break;
+    }
+    case 'rally': gainBlock(v, lane); drawCards(1); break;
+    case 'shatter': {
+      const dmg = light === 0 ? v * 2 : v + light;
+      damageFoe(dmg, lane, light === 0 ? `${card.name} SHATTERS the dark for ${dmg}.` : `${card.name} cracks for ${dmg}.`);
+      break;
+    }
+    case 'kindle': {
+      G.energy += 1;
+      G.playerHp = Math.min(G.playerMaxHp, G.playerHp + v);
+      floater(180, 462, `+1 ember, +${v} life`, '#ffc46b');
+      break;
+    }
+    case 'thornwall': {
+      gainBlock(v, lane);
+      const amt = 2 + card.tier;
+      G.fStatus.poison = (G.fStatus.poison || 0) + amt;
+      floater(430, 60, `poison +${amt}`, '#5fd35f');
+      break;
+    }
+    case 'gust': {
+      for (let l = 0; l < 3; l++) {
+        if (G.intents[l]) damageFoe(v + (l === lane ? light : 0), l, null);
+        if (G.screen !== 'battle') break;
+      }
+      logLine(`${card.name} gusts through every lane.`);
+      drawCards(1);
+      break;
+    }
+    case 'mirrorcard': {
+      damageFoe(v + light, lane, `${card.name} reflects for ${v + light}.`);
+      if (light > 0) gainBlock(light * 2, lane);
+      break;
+    }
+    case 'oathcard': {
+      gainBlock(v, lane);
+      if (G.oath && !G.oathDone) {
+        // Advance the oath directly, whatever its kind.
+        G.snuffed += G.oath.kind === 'snuff' ? 1 : 0;
+        G.blazingPlays += G.oath.kind === 'blazing' ? 1 : 0;
+        G.darkStrikes += G.oath.kind === 'dark' ? 1 : 0;
+        G.echoesClaimed += G.oath.kind === 'echoes' ? 1 : 0;
+        G.cardsThisDuel += G.oath.kind === 'played' ? 1 : 0;
+      }
+      break;
+    }
+    case 'bearer': {
+      damageFoe(v, lane, `${card.name} bears the light for ${v}.`);
+      for (let l = 0; l < 3; l++) G.light[l] = clamp(G.light[l] + 1, 0, 3);
+      logLine('Every lantern brightens +1.');
+      break;
+    }
   }
+  updateOath();
   if (card.exhaust) { G.exhausted.push(card.id); if (relicFx('exhaustDraw')) drawCards(1); }
   else G.discard.push(card.id);
   if (!G.hand.length && relicFx('emptyDraw')) drawCards(1);
@@ -556,7 +720,10 @@ function checkEnd(forceLose = false) {
     G.foeHp = 0; G.stats.duelsWon++; G.streak++;
     if (G.mode === 'campaign') G.campaignDone = Math.max(G.campaignDone, G.node + 1);
     if (G.mode === 'puzzle') G.puzzlesDone = Math.max(G.puzzlesDone, G.puzzleIdx + 1);
-    const heal = relicFx('winHeal') + (relicFx('duskHeal') ? G.light.filter(v => v > 0).length * 2 : 0);
+    if (G.oath && G.oath.kind === 'swift' && G.turn <= G.oath.target) G.oathDone = true;
+    const oathHeal = G.oathDone ? 10 : 0;
+    if (G.oathDone) { G.oathsKept++; logLine(`Oath reward: +10 life (${G.oath.name} kept).`); }
+    const heal = oathHeal + relicFx('winHeal') + (relicFx('duskHeal') ? G.light.filter(v => v > 0).length * 2 : 0);
     if (heal) G.playerHp = Math.min(G.playerMaxHp, G.playerHp + heal);
     // Rewards: draft 1 of 3 (or 4) cards + a relic every other duel.
     const tierCap = clamp(2 + Math.floor(G.stats.duelsWon / 2), 2, 6);
@@ -902,6 +1069,12 @@ function drawBattle() {
   txt(`${foe.suit.name} duelist`, 140, 62, 13, foe.suit.color, 'left', 700);
   lifeBar(116, 74, 300, G.foeHp, G.foeMaxHp, '#e05252');
   statusChips(G.fStatus, 430, 36);
+  if (G.oath) {
+    const o = G.oath;
+    const prog = o.kind === 'swift' ? `turn ${G.turn}/${o.target}` : `${Math.min(G.oathProgress, o.target)}/${o.target}`;
+    txt(G.oathDone ? `★ OATH KEPT — heal 10 on victory` : `OATH: ${o.text} (${prog})`,
+      430, 82, 12, G.oathDone ? '#8affa8' : '#ffd76b', 'left', 800);
+  }
   // opponent hand: backs + count (revealed count with Archive Key)
   txt("OPPONENT'S HAND", 742, 28, 12, '#b9c2e0', 'center', 800);
   const bw = 52, bh = 72, n = G.foeHand;
@@ -1066,13 +1239,13 @@ function drawTitle() {
   lantern(360, 176, 34, 3); lantern(920, 176, 34, 3); lantern(640, 150, 26, 2, '#c99aff');
   txt('LANTERNFALL', 640, 196, 64, '#ffd76b', 'center', 900);
   txt('D U E L S', 640, 248, 34, '#fff6dd', 'center', 800);
-  wrap('Every card you play lights its lane and darkens the others — strike from the light, guard the dark.',
+  wrap('Every card lights its lane and darkens the others — and snuffed spirits return as Echoes in your hand.',
     640, 292, 680, 19, '#e8e2d0', 25, 'center', 600);
   // volume strip
-  const vol = [['360', 'cards in the catalogue', '6 suits × 10 roles × 6 tiers'],
+  const vol = [['720', 'cards in the catalogue', '6 suits × 20 roles × 6 tiers'],
     ['24', 'duelists', '12 campaign nodes · 3 bosses'],
     ['48', 'relics', 'each bends one rule'],
-    ['5', 'modes', 'five ways to duel']];
+    ['36', 'oath contracts', 'one objective every duel']];
   vol.forEach(([big, label, sub], i) => {
     const x = 272 + i * 188;
     rr(x, 330, 176, 96, 12); ctx.fillStyle = '#171c33'; ctx.fill();
@@ -1154,16 +1327,17 @@ function drawCampaign() {
     382, 632, 13, '#8d97bb', 'center', 500);
   // right column: collection volume + duelists + relics
   panel(748, 96, 500, 252);
-  txt('COLLECTION — 360 CARDS', 772, 122, 19, '#ffd76b', 'left', 800);
-  txt('6 suits × 10 roles × 6 tiers (Spark → Eternal)', 772, 146, 13, '#b9c2e0', 'left', 600);
+  txt('COLLECTION — 720 CARDS', 772, 122, 19, '#ffd76b', 'left', 800);
+  txt('6 suits × 20 roles × 6 tiers (Spark → Eternal)', 772, 146, 13, '#b9c2e0', 'left', 600);
   SUITS.forEach((s, i) => {
     const y = 168 + i * 25;
     suitIcon(s, 786, y, 11);
     txt(s.name, 806, y, 14, s.color, 'left', 800);
-    txt('60 cards', 880, y, 13, '#f2ead8', 'left', 600);
+    txt('120 cards', 880, y, 13, '#f2ead8', 'left', 600);
     txt(s.flavor, 958, y, 12, '#8d97bb', 'left', 500);
   });
-  txt('Roles: Striker·Guardian·Hexer·Mender·Swiftwing·Warden·Duelist·Sage·Pyre·Colossus', 772, 322, 12.5, '#9aa5c4', 'left', 600);
+  txt('20 roles: Striker·Guardian·Hexer·Mender·Swiftwing·Warden·Duelist·Sage·Pyre·Colossus', 772, 316, 12, '#9aa5c4', 'left', 600);
+  txt('Echo·Leech·Rally·Shatter·Kindler·Thornwall·Gust·Mirror·Oathkeeper·Lanternbearer', 772, 336, 12, '#ffd76b', 'left', 600);
   panel(748, 360, 500, 196);
   txt('ALL 24 DUELISTS', 772, 384, 19, '#ffd76b', 'left', 800);
   DUELISTS.forEach((d, i) => {
@@ -1300,10 +1474,11 @@ function drawHelp() {
     ['Statuses', 'Burn/poison tick on the duelist, frost/weak soften intent ATK, vulnerable +50% damage, ward negates a hit.'],
     ['Controls', '1–7 select card · Q/W/E play into West/Heart/East · Space end turn · C map/collection · M mute · R retry.'],
     ['Modes', 'Campaign 12 duels + draft/relic rewards · Draft Gauntlet · Endless Night · 12 Puzzle Duels · Daily seed.'],
-    ['Content', '360 cards (6 suits × 10 roles × 6 tiers) · 24 duelists · 48 relics. All art/sound synthesized in code.'],
+    ['Echoes & Oaths', 'Snuffed spirits return to your hand as Echo cards. Each duel deals 1 of 36 Oath contracts; keep it for +10 life.'],
+    ['Content', '720 cards (6 suits × 20 roles × 6 tiers) · 24 duelists · 48 relics · 36 oaths. All art/sound synthesized in code.'],
   ];
   lines.forEach(([head, body], i) => {
-    const y = 162 + i * 52;
+    const y = 154 + i * 45;
     txt(head, 290, y, 16, '#ffb347', 'left', 800);
     wrap(body, 480, y - 8, 520, 14.5, '#e8e2d0', 19, 'left', 500);
   });
@@ -1329,7 +1504,9 @@ function presetBattle() {
     { name: 'Bell Ghost', suit: SUITS[5], lane: 1, hp: 12, maxHp: 12, atk: 8 },
     { name: 'Fog Hound', suit: SUITS[1], lane: 2, hp: 9, maxHp: 16, atk: 7 },
   ];
+  G.oath = OATHS[2]; G.snuffed = 2; G.echoesClaimed = 1; G.oathProgress = 2; G.oathDone = false;
   G.hand = [
+    360 + 2 * 60 + 1,     // Thorn Echo Spirit tier 2 — claimed from a snuffed spirit
     0 * 60 + 0 * 6 + 2,  // Ember Striker tier 3, cost 2
     4 * 60 + 1 * 6 + 1,  // Stone Guardian tier 2, cost 1
     2 * 60 + 2 * 6 + 2,  // Thorn Hexer tier 3
@@ -1339,8 +1516,8 @@ function presetBattle() {
   ];
   G.drawPile = G.deck.slice(0, 11); G.discard = G.deck.slice(11, 16); G.exhausted = [G.deck[16]];
   G.lanesPlayed = [[0 * 60 + 0 * 6 + 0], [3 * 60 + 4 * 6 + 0, 5 * 60 + 7 * 6 + 0], []];
-  G.sel = 0;
-  G.log = ['Ashen Striker selected — Q: blazing West (+3).',
+  G.sel = 1;
+  G.log = ['Echo claimed: Bramble Echo Spirit joins your hand.',
     'Burn will deal 3 to Old Briar at end of turn.'];
   G.screen = 'battle'; G.msgT = 0;
 }
@@ -1516,6 +1693,7 @@ window.__card = () => ({
   campaignNodes: CAMPAIGN_NODES.length, campaignDone: G.campaignDone, node: G.node,
   puzzles: PUZZLES.length, deck: G.deck.length,
   drawPile: G.drawPile.length, discard: G.discard.length, exhausted: G.exhausted.length,
-  rewardCards: G.rewardCards.length,
+  rewardCards: G.rewardCards.length, oaths: OATHS.length, oath: G.oath ? G.oath.text : null,
+  oathProgress: G.oathProgress, oathDone: G.oathDone, echoesClaimed: G.echoesClaimed, snuffed: G.snuffed,
 });
 requestAnimationFrame(frame);
